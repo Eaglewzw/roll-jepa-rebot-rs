@@ -7,7 +7,7 @@ Usage:
   bash scripts/train_eval_roll_jepa.sh [epoch ...]
 
 Environment overrides:
-  CONFIG_PATH       Default: configs/libero_roll_jepa.yaml
+  CONFIG_PATH       Default: configs/libero_unfreeze30_roll_jepa.yaml
   PYTHON_BIN        Default: /root/miniconda3/envs/libero/bin/python
   SAVE_DIR          Default: checkpoints
   RUN_NAME          Default: roll_jepa_YYYYMMDD_HHMMSS
@@ -43,7 +43,7 @@ export PYOPENGL_PLATFORM="${PYOPENGL_PLATFORM:-egl}"
 export MUJOCO_EGL_DEVICE_ID="${MUJOCO_EGL_DEVICE_ID:-0}"
 
 PYTHON_BIN="${PYTHON_BIN:-/root/miniconda3/envs/libero/bin/python}"
-CONFIG_PATH="${CONFIG_PATH:-configs/libero_roll_jepa.yaml}"
+CONFIG_PATH="${CONFIG_PATH:-configs/libero_unfreeze30_roll_jepa.yaml}"
 SAVE_DIR="${SAVE_DIR:-checkpoints}"
 RUN_NAME="${RUN_NAME:-roll_jepa_$(date +%Y%m%d_%H%M%S)}"
 RESUME="${RESUME:-}"

@@ -31,7 +31,7 @@ def set_backbone_frozen(model, frozen):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--config", default="./configs/libero_roll_jepa.yaml")
+    parser.add_argument("--config", default="./configs/libero_unfreeze30_roll_jepa.yaml")
     parser.add_argument("--save_dir", default="./checkpoints")
     parser.add_argument("--run_name", default=None)
     parser.add_argument("--resume", default=None)

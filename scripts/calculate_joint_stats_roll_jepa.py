@@ -67,7 +67,7 @@ def calculate_joint_stats(config_path, output_path=None, *, if_needed=False):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--config", default="configs/libero_roll_jepa.yaml")
+    parser.add_argument("--config", default="configs/libero_unfreeze30_roll_jepa.yaml")
     parser.add_argument("--output_path", default=None)
     parser.add_argument("--if-needed", action="store_true")
     args = parser.parse_args()
