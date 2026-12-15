@@ -32,6 +32,9 @@ We jointly train a single policy on all 40 tasks for each experiment. Each check
 | Always frozen | 36 | 92.00% | 94.20% | 98.20% | 86.40% | 92.70% | 1,854 / 2,000 |
 | **Always frozen** | **40** | **95.00%** | **96.20%** | **97.40%** | **85.40%** | **93.50%** | **1,870 / 2,000** |
 | Always frozen | 44 | 94.00% | 95.20% | 96.40% | 86.20% | 92.95% | 1,859 / 2,000 |
+| w/o future state prediction | 36 | 97.20% | 96.20% | 98.40% | 82.00% | 93.45% | 1,869 / 2,000 |
+| w/o future state prediction | 40 | 96.40% | 95.40% | 98.80% | 84.60% | 93.80% | 1,876 / 2,000 |
+| **w/o future state prediction** | **44** | **98.00%** | **96.20%** | **98.00%** | **89.40%** | **95.40%** | **1,908 / 2,000** |
 
 The best checkpoint reached **96.70%** at epoch 44, with **1,934 successful trials**. This is **3.20 percentage points** above the best checkpoint with a fully frozen backbone (93.50% at epoch 40).
 
