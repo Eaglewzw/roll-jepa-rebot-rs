@@ -14,7 +14,7 @@ Roll-JEPA divides a long prediction horizon into shorter transitions. A shared p
 
 - **Trainable visual encoder.** Both branches of the joint-embedding predictive architecture (JEPA) use the same encoder. Gradients from the prediction loss reach both branches without an EMA target encoder or a stop-gradient operation.
 - **Action supervision.** A shared action head predicts expert action chunks at both ends of each training window. Gradients from these losses help prevent representation collapse by preserving distinctions that matter for control. Training uses no dedicated anti-collapse loss such as SIGReg or VICReg and no explicit feature-difference targets.
-- **Temporal factorization.** Backpropagation through time (BPTT) trains the predictor across the full rollout. For a 16-action horizon, four updates of four actions each outperformed both two updates of eight actions and eight updates of two actions in our experiments.
+- **Temporal factorization.** Backpropagation through time (BPTT) trains the predictor across the full rollout.
 - **Compact policy.** The inference path has **19.88M parameters**. The predictor and its action projection bring the full training model to **23.18M**.
 
 ## LIBERO results
