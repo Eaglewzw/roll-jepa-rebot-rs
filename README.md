@@ -1,29 +1,51 @@
-# Roll-JEPA
+# Roll-JEPA — Temporally Factorized Latent Prediction for Robot Manipulation
 
-**One policy for 40 LIBERO tasks · 96.7% success · ~20M parameters at inference**
+![Roll-JEPA achieves 96.7% success across 40 LIBERO tasks with approximately 20M inference parameters and two hours of training on one RTX 5090.](assets/roll_jepa.png)
 
-Roll-JEPA learns a manipulation policy by predicting both expert actions and their consequences in a learned visual representation. We jointly train one policy on LIBERO-Goal, LIBERO-Spatial, LIBERO-Object and LIBERO-Long. At inference, the policy uses a single wrist-camera image, the end-effector pose and a task ID.
+**Roll-JEPA** learns one policy for 40 tasks across LIBERO-Goal, LIBERO-Spatial, LIBERO-Object and LIBERO-Long. Training takes about **two hours on a single RTX 5090**. The best checkpoint achieves **96.70% success** over 2,000 evaluation trials.
 
-## What makes Roll-JEPA work?
+## Method
 
-- **A trainable visual encoder.** A joint-embedding predictive architecture (JEPA) uses the same encoder for current and future observations. The future representation receives gradients through the prediction loss. Both branches share weights, with no separate EMA target or stop-gradient operation.
-- **Action supervision helps prevent collapse.** The shared action head predicts expert actions at both ends of each training window. Gradients from both action losses encourage the encoder to preserve visual distinctions that matter for control. Roll-JEPA needs no dedicated anti-collapse loss such as SIGReg or VICReg and no explicit feature-difference targets.
-- **Multi-step latent prediction.** A small MLP repeatedly predicts the next latent from the preceding latent and a short group of expert actions. Backpropagation through time (BPTT) trains the full sequence using a single target at the final step. In our LIBERO experiments, four updates with four actions each performed better than two updates with eight actions or eight updates with two actions.
-- **A compact policy.** The ResNet-18 encoder, attention adapter, task embedding and MLP action head use **19.88M parameters** at inference. The training-only predictor and its action projection bring the full model to **23.18M**. The policy skips latent rollout at inference.
+Roll-JEPA divides a long prediction horizon into shorter transitions. A shared predictor advances the visual representation using consecutive groups of expert actions. Only the final prediction is compared with an encoded future observation. At inference, the action head uses the current wrist-camera image, end-effector pose and task ID. The predictor is used only during training.
+
+[![Roll-JEPA training and inference. A shared encoder processes the current and future observations, and a recurrent MLP predicts the future latent from expert actions.](assets/Roll-JEPA-Framework.png)](assets/Roll-JEPA-Framework.pdf)
+
+[View the framework as a vector PDF](assets/Roll-JEPA-Framework.pdf)
+
+- **Trainable visual encoder.** Both branches of the joint-embedding predictive architecture (JEPA) use the same encoder. Gradients from the prediction loss reach both branches without an EMA target encoder or a stop-gradient operation.
+- **Action supervision.** A shared action head predicts expert action chunks at both ends of each training window. Gradients from these losses help prevent representation collapse by preserving distinctions that matter for control. Training uses no dedicated anti-collapse loss such as SIGReg or VICReg and no explicit feature-difference targets.
+- **Temporal factorization.** Backpropagation through time (BPTT) trains the predictor across the full rollout. For a 16-action horizon, four updates of four actions each outperformed both two updates of eight actions and eight updates of two actions in our experiments.
+- **Compact policy.** The inference path has **19.88M parameters**. The predictor and its action projection bring the full training model to **23.18M**.
 
 ## LIBERO results
 
-The same checkpoint was evaluated on all 40 tasks, with 50 trials per task. Each suite contributes 500 trials.
+We jointly train a single policy on all 40 tasks for each experiment. Each checkpoint is evaluated on 50 trials per task, giving 500 trials per suite and 2,000 trials overall. **Bold** marks the best overall checkpoint for each training schedule.
 
-| Suite | Configuration key | Tasks | Successes / trials | Success rate |
-| --- | --- | ---: | ---: | ---: |
-| LIBERO-Goal | `libero_goal` | 10 | 488 / 500 | 97.6% |
-| LIBERO-Spatial | `libero_spatial` | 10 | 493 / 500 | 98.6% |
-| LIBERO-Object | `libero_object` | 10 | 493 / 500 | 98.6% |
-| LIBERO-Long | `libero_10` | 10 | 460 / 500 | 92.0% |
-| **Overall** | | **40** | **1,934 / 2,000** | **96.7%** |
+| ResNet-18 schedule | Epoch | Goal | Spatial | Object | Long | Overall | Successes |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Unfreeze at 20 | 36 | 95.80% | 97.60% | 96.80% | 90.00% | 95.05% | 1,901 / 2,000 |
+| Unfreeze at 20 | 40 | 96.00% | 97.80% | 97.80% | 89.20% | 95.20% | 1,904 / 2,000 |
+| **Unfreeze at 20** | **44** | **96.00%** | **97.40%** | **99.00%** | **90.40%** | **95.70%** | **1,914 / 2,000** |
+| Unfreeze at 30 | 36 | 95.40% | 97.20% | 98.20% | 89.80% | 95.15% | 1,903 / 2,000 |
+| Unfreeze at 30 | 40 | 96.60% | 98.20% | 98.00% | 88.00% | 95.20% | 1,904 / 2,000 |
+| **Unfreeze at 30** | **44** | **97.60%** | **98.60%** | **98.60%** | **92.00%** | **96.70%** | **1,934 / 2,000** |
+| Always frozen | 36 | 92.00% | 94.20% | 98.20% | 86.40% | 92.70% | 1,854 / 2,000 |
+| **Always frozen** | **40** | **95.00%** | **96.20%** | **97.40%** | **85.40%** | **93.50%** | **1,870 / 2,000** |
+| Always frozen | 44 | 94.00% | 95.20% | 96.40% | 86.20% | 92.95% | 1,859 / 2,000 |
 
-The reported run used `configs/libero_unfreeze30_roll_jepa.yaml`, seed 8 and the **epoch 44** checkpoint. The adapter and both heads train from the start. The pretrained ResNet-18 backbone is fixed for epochs 1–29 and fine-tuned from epoch 30 onward. To train the backbone from the first update, set `model.vision_encoder.unfreeze_epoch` to `1`. This changes the training schedule. The default `configs/libero_roll_jepa.yaml` uses a different schedule and learning rate.
+The best checkpoint reached **96.70%** at epoch 44, with **1,934 successful trials**. This is **3.20 percentage points** above the best checkpoint with a fully frozen backbone (93.50% at epoch 40).
+
+### Training schedules
+
+All three experiments used seed 8. The adapter and both heads trained from the first epoch. The schedules below refer to the pretrained ResNet-18 backbone.
+
+| Experiment | Backbone schedule | Peak vision learning rate | Configuration |
+| --- | --- | ---: | --- |
+| 1 | Fine-tune from epoch 20 | `5e-5` | [Unfreeze at 20](configs/libero_unfreeze20_lr5e-5_roll_jepa.yaml) |
+| 2 | Fine-tune from epoch 30 | `1e-4` | [Unfreeze at 30](configs/libero_unfreeze30_roll_jepa.yaml) |
+| 3 | Keep frozen for all 45 epochs | `1e-4` | [Always frozen](configs/libero_frozen_roll_jepa.yaml) |
+
+Experiments 1 and 2 differ in both the unfreezing epoch and the vision learning rate. The training instructions below reproduce the settings of experiment 2. To fine-tune the backbone from the first update in a separate run, set `model.vision_encoder.unfreeze_epoch` to `1`.
 
 ## Data preparation
 
@@ -145,7 +167,7 @@ python scripts/calculate_joint_stats_roll_jepa.py --config "$CONFIG_PATH"
 EVAL_WORKERS=2 NUM_TRIALS=50 SEED=8 bash scripts/train_eval_roll_jepa.sh 44
 ```
 
-The wrapper trains for the configured 45 epochs and evaluates the selected checkpoint on all four suites. The argument `44` selects the evaluation checkpoint. Increase `EVAL_WORKERS` if GPU memory permits. The training script defaults to seed 8. The wrapper's `SEED` variable controls evaluation.
+The wrapper trains for the configured 45 epochs and evaluates the selected checkpoint on all four suites. To evaluate the three checkpoints in the table, pass `36 40 44` in place of `44`. The argument `44` selects the evaluation checkpoint. Increase `EVAL_WORKERS` if GPU memory permits. The training script defaults to seed 8. The wrapper's `SEED` variable controls evaluation.
 
 | Reference setting | Value |
 | --- | --- |
@@ -166,7 +188,7 @@ SKIP_TRAIN=1 EVAL_WORKERS=2 NUM_TRIALS=50 SEED=8 bash scripts/train_eval_roll_je
 
 The wrapper reads `checkpoints/$RUN_NAME/config_roll_jepa.yaml` and `checkpoint_epoch_44.pt` from the same run directory. Keep the corresponding normalization file accessible. Find each suite's `success_rates.json` under `log/rollout_roll_jepa/$RUN_NAME/<suite>/checkpoint_epoch_44/`. Check that `complete` is true, `total_episodes` is 500 and `total_skipped_episodes` is zero for every suite before aggregating results.
 
-## How the rollout is trained
+## Temporally factorized latent prediction
 
 Let $h = nk$, where $n$ is the number of predictor updates and $k$ is the number of expert actions per update. Starting from the current encoding $z_t$, the same predictor processes consecutive groups of actions.
 
