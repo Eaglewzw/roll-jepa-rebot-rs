@@ -1,5 +1,17 @@
 # Roll-JEPA — Temporally Factorized Latent Prediction for Robot Manipulation
 
+<p align="center">
+  <strong>Fan Yang</strong><sup>1</sup>, 
+  <strong>Yuting Su</strong><sup>1</sup>, 
+  <strong>Yuncheng You</strong><sup>1</sup>, 
+  <strong>Fugui Fan</strong><sup>1</sup>
+  <strong>Peiguang Jing</strong><sup>1</sup>
+</p>
+
+<p align="center">
+  <sup>1</sup> Tianjin University
+</p>
+
 ![Roll-JEPA achieves 96.7% success across 40 LIBERO tasks with approximately 20M inference parameters and two hours of training on one RTX 5090.](assets/roll_jepa.png)
 
 **Roll-JEPA** learns one policy for 40 tasks across LIBERO-Goal, LIBERO-Spatial, LIBERO-Object and LIBERO-Long. Training takes about **two hours on a single RTX 5090**. The best checkpoint achieves **96.70% success** over 2,000 evaluation trials.
