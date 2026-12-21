@@ -30,6 +30,11 @@ wandb/
 *.ckpt
 *.safetensors
 *.onnx
+data/
+*.hdf5
+*.h5
+*.parquet
+*.mp4
 
 # Operating system files
 .DS_Store

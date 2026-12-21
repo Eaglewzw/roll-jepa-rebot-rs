@@ -1,0 +1,133 @@
+# =============================================================================
+# Seeed Studio ReBot B601 RS Real-Robot Inference Deployment Configuration
+# =============================================================================
+# Strictly aligned with data/rebot_b601_rs_single_arm_block_stacking/meta/recordings/episode_000000.json
+# Standalone deployment config (decoupled from training scripts).
+
+robot:
+  robot_family: RS
+  robot_type: b601_rs
+  robot_id: rebot_b601_rs_right
+  robot_side: right
+  robot_port: can0
+  can_adapter: socketcan
+  dm_serial_baud: 921600
+  motor_control_mode: mit
+  gripper_enabled: true
+  gripper_control_mode: mit
+  state_units: degrees
+  action_units: degrees
+  joint_order:
+    - shoulder_pan
+    - shoulder_lift
+    - elbow_flex
+    - wrist_flex
+    - wrist_yaw
+    - wrist_roll
+    - gripper
+
+  # MIT controller gains & torque limits (aligned with episode_000000.json)
+  mit_kp: [50.0, 50.0, 50.0, 30.0, 50.0, 50.0]
+  mit_kd: [3.0, 5.0, 5.0, 3.0, 4.0, 4.0]
+  mit_torque_limit_nm: [12.0, 12.0, 12.0, 3.0, 3.0, 3.0]
+  mit_gravity_scale: 1.0
+  mit_gravity_ramp_s: 1.5
+  gripper_torque_ratio: 0.2
+  gripper_mit_kp: 5.0
+  gripper_mit_kd: 0.3
+
+  # Initial pose (6 arm joints in radians, matching teleoperation_config.initial_q)
+  initial_q_rad: [0.0, 0.8, 0.8, 0.0, 0.0, 0.0]
+  move_to_initial: true
+  initial_move_tolerance_deg: 3.0
+  initial_move_timeout: 30.0
+  return_to_zero_on_exit: true
+  exit_zero_speed_rad_s: 0.5
+  exit_zero_acceleration_rad_s2: 1.0
+  exit_zero_tolerance_deg: 2.0
+  disable_torque_on_disconnect: true
+
+safety:
+  # Per-step delta limits (degrees per 25Hz control tick)
+  max_relative_target_deg: 3.0
+  wrist_relative_target_deg: 3.0
+  gripper_relative_target_deg: 12.0
+
+  # Continuous gripper range (degrees); NEVER binarize gripper output
+  gripper_open_deg: 310.12
+  gripper_closed_deg: 0.0
+
+  # Conservative software joint limits in degrees: [min, max] per joint
+  # Order: shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_yaw, wrist_roll, gripper
+  joint_limits_deg:
+    shoulder_pan: [-160.0, 160.0]
+    shoulder_lift: [-10.0, 175.0]
+    elbow_flex: [-10.0, 175.0]
+    wrist_flex: [-120.0, 120.0]
+    wrist_yaw: [-120.0, 120.0]
+    wrist_roll: [-180.0, 180.0]
+    gripper: [0.0, 310.12]
+
+  joint_limit_margin_deg: 2.0
+  feedback_fault_max_consecutive: 5
+  feedback_fault_settle_time: 0.25
+  max_episode_s: 300.0
+
+cameras:
+  main:
+    device: /dev/video0
+    width: 640
+    height: 480
+    fps: 30
+    fourcc: MJPG
+    buffer_size: 1
+    auto_exposure_priority: null
+  wrist:
+    device: /dev/video2
+    width: 640
+    height: 480
+    fps: 30
+    fourcc: MJPG
+    buffer_size: 4
+    auto_exposure_priority: false
+  color_space: RGB
+  max_camera_age_ms: 100.0
+  max_camera_skew_ms: 50.0
+
+control:
+  fps: 25
+  image_size: [224, 224]
+  resize_interpolation: INTER_AREA
+  action_execution_horizon: 8
+  # 0.0 disables temporal ensembling (uses chunk queue of length action_execution_horizon).
+  # Set > 0.0 (e.g. 0.05 ~ 0.1) to enable exponential-weighted temporal ensembling (re-infers every step).
+  temporal_ensemble_alpha: 0.0
+  binarize_gripper: false
+
+# Official Seeed Studio / ReBot RS IK configuration (NO custom IK math implemented locally).
+# Policy main path outputs 7D absolute joint angles directly; official IK is only invoked
+# for optional Cartesian operations (workspace checks, Cartesian reset, EEF micro-adjustments).
+use_official_ik: true
+official_ik:
+  # Optional explicit Python module path or override via env var REBOT_OFFICIAL_IK_MODULE
+  module_path: null
+  # Official QP/IK parameters passed through to lerobot-teleoperator-rebot-vr / official SDK
+  qp_solver: scipy
+  qp_position_cost: 20.0
+  qp_position_gain: 3.0
+  qp_orientation_gain: 5.0
+  qp_damping: 0.001
+  qp_damping_max: 0.1
+  qp_smoothness_cost: 0.05
+  qp_posture_cost: 0.01
+  qp_max_solve_time_ms: 8.0
+  singularity_threshold: 0.08
+  singularity_critical_threshold: 0.02
+  singularity_characteristic_length_m: 0.3
+  joint_limit_margin_deg: 2.0
+
+model_defaults:
+  # Default paths relative to the Roll-JEPA repository root (can be overridden by CLI flags)
+  policy_config: configs/rebot_b601_dual_roll_jepa.yaml
+  task_mapping: data/rebot_b601_rs_hdf5_224/task_mapping.json
+  norm_stats: data/rebot_b601_rs_hdf5_224/rebot_b601_stats_proprio7.json
