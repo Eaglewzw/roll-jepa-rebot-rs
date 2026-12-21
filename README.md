@@ -84,16 +84,15 @@ mkdir -p checkpoints/rebot_b601_dual_v1/logs
 
 ---
 
-## 6. 📊 训练结果（`rebot_b601_dual_v1`）
+## 6. 📊 实验结果与权重
 
-50 Epochs（35 min，RTX 5070 Ti）平稳收敛，11 条验证轨迹离线评估结论：**`FEASIBLE`**（首选 `checkpoint_epoch_45.pt`，`--dry_run` 单次推理 `5.7 ms`）。
+* **Exp 01 基线（60 条原色）**：50 Epochs 平稳收敛，`FEASIBLE`（首选 [`checkpoint_epoch_45_infer.pt`](results/exp01_baseline_60eps/checkpoint_epoch_45_infer.pt)，单次推理 `5.7 ms`，详见 [`results/exp01_baseline_60eps/README.md`](results/exp01_baseline_60eps/README.md)）。
+* **Exp 02 20 组全量换色扩增（980 条）**：训练中（换色实测对比图与 25fps 视频见 [`results/exp02_recolor_20pairs/recolor_proof/`](results/exp02_recolor_20pairs/recolor_proof/)）。
 
-| Checkpoint | Val Total Loss | 6 臂关节 MAE (Step-0 / Exec-8) | 夹爪 MAE (Step-0 / Exec-8，全行程 310.12°) |
+| 实验 / Checkpoint | Val Total Loss | 6 臂关节 MAE (Step-0 / Exec-8) | 夹爪 MAE (Step-0 / Exec-8，全行程 310.12°) |
 | :--- | ---: | ---: | ---: |
-| **Epoch 45（首选）** | `0.11171` | **`2.42°` / `2.86°`** | `5.06° (1.63%)` / `6.66° (2.15%)` |
-| **Epoch 50（备选）** | **`0.11158`** | `2.43°` / `2.87°` | **`4.94° (1.59%)` / `6.53° (2.10%)`** |
+| **Exp 01 · Epoch 45（首选）** | `0.11171` | **`2.42°` / `2.86°`** | `5.06° (1.63%)` / `6.66° (2.15%)` |
+| **Exp 01 · Epoch 50（备选）** | **`0.11158`** | `2.43°` / `2.87°` | **`4.94° (1.59%)` / `6.53° (2.10%)`** |
 
-![Training Curves](results/rebot_b601_dual_v1/training_curves.png)
-![Validation Assessment](results/rebot_b601_dual_v1/validation_assessment.png)
-
-> 完整评估数据见 [`results/rebot_b601_dual_v1/`](results/rebot_b601_dual_v1/)（权重 `.pt` 文件体积较大，未随 Git 提交）。
+![Training Curves](results/exp01_baseline_60eps/training_curves.png)
+![Validation Assessment](results/exp01_baseline_60eps/validation_assessment.png)
