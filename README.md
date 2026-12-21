@@ -29,25 +29,7 @@
 
 双目共享同一套预训练 ResNet-18 + 3 层 Adapter（输出 `768D`），训练时经 4 步 BPTT 预测器对齐未来潜变量，**推理时丢弃预测器**。
 
-```mermaid
-flowchart LR
-    classDef cam fill:#0ea5e9,stroke:#0284c7,color:#fff,font-weight:bold
-    classDef enc fill:#6366f1,stroke:#4f46e5,color:#fff,font-weight:bold
-    classDef mlp fill:#8b5cf6,stroke:#7c3aed,color:#fff,font-weight:bold
-    classDef bptt fill:#f59e0b,stroke:#d97706,color:#fff,font-weight:bold
-    classDef loss fill:#10b981,stroke:#059669,color:#fff,font-weight:bold
-
-    M0["main_t (224×224)"]:::cam --> E0["共享编码器<br/>ResNet-18 + Adapter<br/>→ z_t (768D)"]:::enc
-    W0["wrist_t (224×224)"]:::cam --> E0
-
-    M16["main_{t+16}"]:::cam --> E16["同一编码器 (无 EMA)<br/>→ z_{t+16} (768D)"]:::enc
-    W16["wrist_{t+16}"]:::cam --> E16
-
-    E0 --> A0["Action MLP (1159→112)<br/>+task(384) +state(7)"]:::mlp --> L1["L_act(t)<br/>Masked L1"]:::loss
-    E0 --> BPTT["4步 BPTT 预测器 (仅训练)<br/>4 × 4 actions → ẑ_{t+16}"]:::bptt --> LMSE["L_JEPA<br/>MSE(ẑ, z)"]:::loss
-    E16 --> LMSE
-    E16 --> A16["同一 Action MLP"]:::mlp --> L2["L_act(t+16)<br/>Masked L1"]:::loss
-```
+![双目 Roll-JEPA 训练架构](assets/dual_cam_training_arch.svg)
 
 ---
 
@@ -55,20 +37,7 @@ flowchart LR
 
 独立部署工程位于 [`rebot_rs_deploy/`](rebot_rs_deploy/)：策略主路径直出 7D 关节角；笛卡尔/末端需求严格走 **官方 IK**（严禁自写 IK）；所有指令经 `JointSafetyGuard` 限幅下发。
 
-```mermaid
-flowchart TB
-    classDef input fill:#0ea5e9,stroke:#0284c7,color:#fff,font-weight:bold
-    classDef infer fill:#6366f1,stroke:#4f46e5,color:#fff,font-weight:bold
-    classDef guard fill:#ef4444,stroke:#dc2626,color:#fff,font-weight:bold
-    classDef ctrl fill:#10b981,stroke:#059669,color:#fff,font-weight:bold
-    classDef ik fill:#f59e0b,stroke:#d97706,color:#fff,font-weight:bold
-
-    IN["25Hz 同步输入<br/>双目 (224×224) + 7D 关节角 + 任务指令"]:::input --> POL["Roll-JEPA 推理 (无 Predictor)<br/>预测 16 步 → 8步队列 / Temporal Ensembling"]:::infer
-    POL --> GUARD["JointSafetyGuard (真机与 --dry_run 共用)<br/>NaN拦截 · 臂±3°/夹爪±12°限幅 · 软限位"]:::guard
-    IK["可选笛卡尔控制 → official_ik.py<br/>严格调用官方 ReBot RS IK"]:::ik --> GUARD
-    GUARD --> CAN["SocketCAN (can0) MIT 下发 7D 目标"]:::ctrl
-    GUARD -.异常 / Ctrl+C.-> ESTOP["急停 → 平滑回零 → 卸力"]:::guard
-```
+![ReBot B601 RS 25Hz 真机部署架构](assets/rebot_rs_deploy_arch.svg)
 
 ---
 

@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 410" width="980" height="410" role="img" aria-label="双目 Roll-JEPA 训练与 4 步 BPTT 架构图">
+  <defs>
+    <style>
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 14px; font-weight: 700; }
+      .label { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 13px; font-weight: 700; }
+      .sub { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 11.5px; font-weight: 500; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11.5px; }
+      .badge { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 11px; font-weight: 600; }
+    </style>
+    <marker id="arr-gray" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#64748b" />
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#2563eb" />
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.2 L 9.5 5 L 0 8.8 z" fill="#b45309" />
+    </marker>
+  </defs>
+
+  <!-- Clean white background (readable in both GitHub light & dark modes) -->
+  <rect x="0" y="0" width="980" height="410" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" />
+
+  <!-- Top header bar -->
+  <text x="24" y="30" class="title" fill="#0f172a">双目 Roll-JEPA 训练架构（Training + 4 步 BPTT 潜空间预测）</text>
+  <text x="956" y="30" text-anchor="end" class="mono" fill="#64748b">L = L_act(t) + L_act(t+16) + MSE(ẑ_{t+16}, z_{t+16})</text>
+  <line x1="20" y1="42" x2="960" y2="42" stroke="#e2e8f0" stroke-width="1" />
+
+  <!-- ===== TOP BRANCH (t) ===== -->
+  <!-- Input frame t -->
+  <rect x="24" y="64" width="166" height="64" rx="10" fill="#f8fafc" stroke="#2563eb" stroke-width="1.8" />
+  <text x="107" y="88" text-anchor="middle" class="label" fill="#0f172a">当前双目帧 t</text>
+  <text x="107" y="109" text-anchor="middle" class="mono" fill="#475569">main + wrist (2×3×224²)</text>
+
+  <!-- Shared encoder t -->
+  <rect x="220" y="60" width="176" height="72" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8" />
+  <text x="308" y="84" text-anchor="middle" class="label" fill="#1d4ed8">共享视觉编码器</text>
+  <text x="308" y="103" text-anchor="middle" class="sub" fill="#334155">ResNet-18 + 3层 Adapter</text>
+  <text x="308" y="121" text-anchor="middle" class="mono" fill="#1e40af">→ z_t (B, 768)</text>
+
+  <!-- Action MLP t -->
+  <rect x="434" y="60" width="246" height="72" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.8" />
+  <text x="557" y="84" text-anchor="middle" class="label" fill="#0f172a">Action MLP (3×1024)</text>
+  <text x="557" y="103" text-anchor="middle" class="mono" fill="#334155">in: [z_t(768), task(384), state_t(7)]</text>
+  <text x="557" y="121" text-anchor="middle" class="mono" fill="#15803d">1159D → a_{t:t+15} (16×7)</text>
+
+  <!-- Loss L_act(t) -->
+  <rect x="718" y="68" width="128" height="56" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.8" />
+  <text x="782" y="92" text-anchor="middle" class="label" fill="#15803d">L_act(t)</text>
+  <text x="782" y="111" text-anchor="middle" class="mono" fill="#475569">Masked L1</text>
+
+  <!-- Arrows top branch -->
+  <line x1="190" y1="96" x2="218" y2="96" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-gray)" />
+  <line x1="396" y1="88" x2="432" y2="88" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-blue)" />
+  <line x1="680" y1="96" x2="716" y2="96" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-gray)" />
+
+  <!-- ===== SHARED WEIGHTS LINK ===== -->
+  <line x1="308" y1="132" x2="308" y2="298" stroke="#2563eb" stroke-width="1.5" stroke-dasharray="5 4" />
+  <rect x="234" y="198" width="148" height="32" rx="8" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.2" />
+  <text x="308" y="218" text-anchor="middle" class="badge" fill="#475569">权重共享 · 无 EMA / 无 StopGrad</text>
+
+  <!-- ===== MIDDLE BPTT PREDICTOR ===== -->
+  <rect x="434" y="156" width="380" height="122" rx="12" fill="#fffbeb" stroke="#b45309" stroke-width="2" />
+  <text x="624" y="180" text-anchor="middle" class="label" fill="#b45309">循环潜空间预测器（BPTT 滚动 4 步 · 仅训练使用，推理丢弃）</text>
+
+  <!-- 4 Steps -->
+  <rect x="448" y="194" width="76" height="46" rx="7" fill="#ffffff" stroke="#d97706" stroke-width="1.2" />
+  <text x="486" y="213" text-anchor="middle" class="label" fill="#0f172a">Step 1</text>
+  <text x="486" y="231" text-anchor="middle" class="mono" fill="#64748b">a[0:4]</text>
+
+  <rect x="540" y="194" width="76" height="46" rx="7" fill="#ffffff" stroke="#d97706" stroke-width="1.2" />
+  <text x="578" y="213" text-anchor="middle" class="label" fill="#0f172a">Step 2</text>
+  <text x="578" y="231" text-anchor="middle" class="mono" fill="#64748b">a[4:8]</text>
+
+  <rect x="632" y="194" width="76" height="46" rx="7" fill="#ffffff" stroke="#d97706" stroke-width="1.2" />
+  <text x="670" y="213" text-anchor="middle" class="label" fill="#0f172a">Step 3</text>
+  <text x="670" y="231" text-anchor="middle" class="mono" fill="#64748b">a[8:12]</text>
+
+  <rect x="724" y="194" width="76" height="46" rx="7" fill="#ffffff" stroke="#d97706" stroke-width="1.2" />
+  <text x="762" y="213" text-anchor="middle" class="label" fill="#0f172a">Step 4</text>
+  <text x="762" y="231" text-anchor="middle" class="mono" fill="#64748b">a[12:16]</text>
+
+  <line x1="524" y1="217" x2="538" y2="217" stroke="#b45309" stroke-width="1.4" marker-end="url(#arr-amber)" />
+  <line x1="616" y1="217" x2="630" y2="217" stroke="#b45309" stroke-width="1.4" marker-end="url(#arr-amber)" />
+  <line x1="708" y1="217" x2="722" y2="217" stroke="#b45309" stroke-width="1.4" marker-end="url(#arr-amber)" />
+
+  <text x="624" y="264" text-anchor="middle" class="mono" fill="#78350f">每步: [ẑ(768) + Proj(4×7→384)] = 1152D → 3×1024 MLP → ẑ_next(768D)</text>
+
+  <!-- Arrow z_t -> BPTT -->
+  <path d="M 396 108 L 414 108 L 414 217 L 432 217" fill="none" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-blue)" />
+
+  <!-- L_JEPA Loss -->
+  <rect x="844" y="182" width="114" height="72" rx="10" fill="#fffbeb" stroke="#b45309" stroke-width="2" />
+  <text x="901" y="206" text-anchor="middle" class="label" fill="#b45309">L_JEPA</text>
+  <text x="901" y="225" text-anchor="middle" class="mono" fill="#0f172a">MSE(ẑ, z)</text>
+  <text x="901" y="243" text-anchor="middle" class="sub" fill="#64748b">768D 潜空间对齐</text>
+
+  <line x1="814" y1="218" x2="842" y2="218" stroke="#b45309" stroke-width="1.8" marker-end="url(#arr-amber)" />
+
+  <!-- ===== BOTTOM BRANCH (t+16) ===== -->
+  <!-- Input frame t+16 -->
+  <rect x="24" y="302" width="166" height="64" rx="10" fill="#fff7ed" stroke="#c2410c" stroke-width="1.8" />
+  <text x="107" y="326" text-anchor="middle" class="label" fill="#0f172a">未来双目帧 t+16</text>
+  <text x="107" y="347" text-anchor="middle" class="mono" fill="#475569">0.64s 后 (2×3×224²)</text>
+
+  <!-- Shared encoder t+16 -->
+  <rect x="220" y="298" width="176" height="72" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8" />
+  <text x="308" y="322" text-anchor="middle" class="label" fill="#1d4ed8">同一视觉编码器</text>
+  <text x="308" y="341" text-anchor="middle" class="sub" fill="#334155">梯度直通双分支</text>
+  <text x="308" y="359" text-anchor="middle" class="mono" fill="#1e40af">→ z_{t+16} (B, 768)</text>
+
+  <!-- Action MLP t+16 -->
+  <rect x="434" y="298" width="246" height="72" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.8" />
+  <text x="557" y="322" text-anchor="middle" class="label" fill="#0f172a">同一 Action MLP</text>
+  <text x="557" y="341" text-anchor="middle" class="mono" fill="#334155">in: [z_{t+16}, task, state_{t+16}]</text>
+  <text x="557" y="359" text-anchor="middle" class="mono" fill="#15803d">1159D → next_a (16×7)</text>
+
+  <!-- Loss L_act(t+16) -->
+  <rect x="718" y="306" width="128" height="56" rx="10" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.8" />
+  <text x="782" y="330" text-anchor="middle" class="label" fill="#15803d">L_act(t+16)</text>
+  <text x="782" y="349" text-anchor="middle" class="mono" fill="#475569">Masked L1</text>
+
+  <!-- Arrows bottom branch -->
+  <line x1="190" y1="334" x2="218" y2="334" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-gray)" />
+  <line x1="396" y1="334" x2="432" y2="334" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-blue)" />
+  <line x1="680" y1="334" x2="716" y2="334" stroke="#64748b" stroke-width="1.6" marker-end="url(#arr-gray)" />
+
+  <!-- Arrow z_{t+16} -> L_JEPA -->
+  <path d="M 396 354 L 414 354 L 414 390 L 901 390 L 901 256" fill="none" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arr-blue)" />
+</svg>
