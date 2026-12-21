@@ -1,239 +1,224 @@
-# Roll-JEPA — Temporally Factorized Latent Prediction for Robot Manipulation
+<div align="center">
 
-<p align="center">
-  <strong>Fan Yang</strong><sup>1</sup>, 
-  <strong>Yuting Su</strong><sup>1</sup>, 
-  <strong>Yuncheng You</strong><sup>1</sup>, 
-  <strong>Fugui Fan</strong><sup>1</sup>
-  <strong>Peiguang Jing</strong><sup>1</sup>
-</p>
+# 🤖 Roll-JEPA for ReBot B601 RS
 
-<p align="center">
-  <sup>1</sup> Tianjin University
-</p>
+**面向 Seeed Studio ReBot B601 RS 机械臂的双目 Roll-JEPA 训练与 25Hz 真机推理部署框架**
 
-![Roll-JEPA achieves 96.7% success across 40 LIBERO tasks with approximately 20M inference parameters and two hours of training on one RTX 5090.](assets/roll_jepa.png)
+[![Robot](https://img.shields.io/badge/Robot-Seeed%20ReBot%20B601%20RS-0ea5e9?style=flat-square)](https://www.seeedstudio.com/)
+[![Dataset](https://img.shields.io/badge/Dataset-LeRobot%20v3.0%20(60%20eps)-f59e0b?style=flat-square)](https://huggingface.co/datasets/Wangzhaowu/rebot_b601_rs_single_arm_block_stacking)
+[![Control](https://img.shields.io/badge/Control-25Hz%207--DoF%20MIT%20%2B%20Official%20IK-10b981?style=flat-square)](#5-我们是怎么部署的真机推理方案)
+[![Upstream](https://img.shields.io/badge/Based%20on-Roll--JEPA-6366f1?style=flat-square)](https://github.com/teee000/Roll-JEPA)
 
-**Roll-JEPA** learns one policy for 40 tasks across LIBERO-Goal, LIBERO-Spatial, LIBERO-Object and LIBERO-Long. Training takes about **two hours on a single RTX 5090**. The best checkpoint achieves **96.70% success** over 2,000 evaluation trials.
+</div>
 
-## Method
+---
 
-Roll-JEPA divides a long prediction horizon into shorter transitions. A shared predictor advances the visual representation using consecutive groups of expert actions. Only the final prediction is compared with an encoded future observation. At inference, the action head uses the current wrist-camera image, end-effector pose and task ID. The predictor is used only during training.
+本项目基于上游 [Roll-JEPA](https://github.com/teee000/Roll-JEPA) 的时间分解潜空间预测架构，面向 **Seeed Studio ReBot B601 RS（物理右臂）** 完成了**双目视觉扩展**、**LeRobot v3.0 真机数据训练管线**、**离线角度误差评估与可视化监控**，以及完全解耦的 **25Hz 真机部署工程**（[`rebot_rs_deploy/`](rebot_rs_deploy/)）。
 
-[![Roll-JEPA training and inference. A shared encoder processes the current and future observations, and a recurrent MLP predicts the future latent from expert actions.](assets/Roll-JEPA-Framework.png)](assets/Roll-JEPA-Framework.pdf)
+---
 
-[View the framework as a vector PDF](assets/Roll-JEPA-Framework.pdf)
+## 1. 🦾 我们用的机械臂是什么
 
-- **Trainable visual encoder.** Both branches of the joint-embedding predictive architecture (JEPA) use the same encoder. Gradients from the prediction loss reach both branches without an EMA target encoder or a stop-gradient operation.
-- **Action supervision.** A shared action head predicts expert action chunks at both ends of each training window. Gradients from these losses help prevent representation collapse by preserving distinctions that matter for control. Training uses no dedicated anti-collapse loss such as SIGReg or VICReg and no explicit feature-difference targets.
-- **Temporal factorization.** Backpropagation through time (BPTT) trains the predictor across the full rollout.
-- **Compact policy.** The inference path has **19.88M parameters**. The predictor and its action projection bring the full training model to **23.18M**.
+| 硬件维度 | 规格与实机配置 |
+| :--- | :--- |
+| **机械臂型号** | **Seeed Studio ReBot B601 RS**（单臂模式，物理右臂 `rebot_b601_rs_right`） |
+| **自由度与执行器** | 6-DoF 机械臂 + 1-DoF 平行夹爪（共 **7 维关节空间控制**） |
+| **关节顺序** | `shoulder_pan` · `shoulder_lift` · `elbow_flex` · `wrist_flex` · `wrist_yaw` · `wrist_roll` · `gripper` |
+| **控制语义与单位** | **绝对关节目标位置**，单位为**角度 (`degrees`)**，非弧度；夹爪范围 `0.0°`（闭合）~ `310.12°`（张开），**不做二值化** |
+| **通信与驱动模式** | Linux `SocketCAN`（`can0`），**MIT 控制模式**（MIT 增益与力矩限幅见 [`rebot_rs_deploy/config_rebot_rs.yaml`](rebot_rs_deploy/config_rebot_rs.yaml)） |
+| **双目视觉传感器** | **主视角 `main`**（第三人称全局）+ **腕部视角 `wrist`**（夹爪视角），原始 `640×480` MJPG，统一缩放为 `224×224` RGB |
+| **安全保护参数** | 单步增量限幅：臂/腕 `±3.0°/step`、夹爪 `±12.0°/step`；软限位余量 `2.0°`；异常急停与平滑回零 |
 
-## LIBERO results
+---
 
-We jointly train a single policy on all 40 tasks for each experiment. Each checkpoint is evaluated on 50 trials per task, giving 500 trials per suite and 2,000 trials overall. **Bold** marks the best overall checkpoint for each training schedule.
+## 2. 🧠 训练的双目框架图
 
-| ResNet-18 schedule | Epoch | Goal | Spatial | Object | Long | Overall | Successes |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Unfreeze at 20 | 36 | 95.80% | 97.60% | 96.80% | 90.00% | 95.05% | 1,901 / 2,000 |
-| Unfreeze at 20 | 40 | 96.00% | 97.80% | 97.80% | 89.20% | 95.20% | 1,904 / 2,000 |
-| **Unfreeze at 20** | **44** | **96.00%** | **97.40%** | **99.00%** | **90.40%** | **95.70%** | **1,914 / 2,000** |
-| Unfreeze at 30 | 36 | 95.40% | 97.20% | 98.20% | 89.80% | 95.15% | 1,903 / 2,000 |
-| Unfreeze at 30 | 40 | 96.60% | 98.20% | 98.00% | 88.00% | 95.20% | 1,904 / 2,000 |
-| **Unfreeze at 30** | **44** | **97.60%** | **98.60%** | **98.60%** | **92.00%** | **96.70%** | **1,934 / 2,000** |
-| Always frozen | 36 | 92.00% | 94.20% | 98.20% | 86.40% | 92.70% | 1,854 / 2,000 |
-| **Always frozen** | **40** | **95.00%** | **96.20%** | **97.40%** | **85.40%** | **93.50%** | **1,870 / 2,000** |
-| Always frozen | 44 | 94.00% | 95.20% | 96.40% | 86.20% | 92.95% | 1,859 / 2,000 |
-| w/o future state prediction | 36 | 97.20% | 96.20% | 98.40% | 82.00% | 93.45% | 1,869 / 2,000 |
-| w/o future state prediction | 40 | 96.40% | 95.40% | 98.80% | 84.60% | 93.80% | 1,876 / 2,000 |
-| **w/o future state prediction** | **44** | **98.00%** | **96.20%** | **98.00%** | **89.40%** | **95.40%** | **1,908 / 2,000** |
+主视角（`main`）与腕部视角（`wrist`）**完全共享同一套视觉编码器权重**（预训练 ResNet-18 + 3 层 Self-Attention Adapter），两路特征拼接为 `768D` 视觉潜变量。训练阶段通过 4 步循环潜空间预测器（BPTT）对齐未来视觉表征，无 EMA / 无 Stop-Gradient；**推理阶段直接移除预测器**。
 
-The best checkpoint reached **96.70%** at epoch 44, with **1,934 successful trials**. This is **3.20 percentage points** above the best checkpoint with a fully frozen backbone (93.50% at epoch 40).
+```mermaid
+flowchart LR
+    classDef cam fill:#0ea5e9,stroke:#0284c7,color:#fff,font-weight:bold
+    classDef enc fill:#6366f1,stroke:#4f46e5,color:#fff,font-weight:bold
+    classDef mlp fill:#8b5cf6,stroke:#7c3aed,color:#fff,font-weight:bold
+    classDef bptt fill:#f59e0b,stroke:#d97706,color:#fff,font-weight:bold
+    classDef loss fill:#10b981,stroke:#059669,color:#fff,font-weight:bold
 
-### Training schedules
+    subgraph T0["当前时刻 t (双目 640×480 → 224×224)"]
+        M0["主相机 main_t"]:::cam
+        W0["腕部相机 wrist_t"]:::cam
+    end
 
-All three experiments used seed 8. The adapter and both heads trained from the first epoch. The schedules below refer to the pretrained ResNet-18 backbone.
+    subgraph T16["未来时刻 t+16 (0.64s 后)"]
+        M16["主相机 main_{t+16}"]:::cam
+        W16["腕部相机 wrist_{t+16}"]:::cam
+    end
 
-| Experiment | Backbone schedule | Peak vision learning rate | Configuration |
-| --- | --- | ---: | --- |
-| 1 | Fine-tune from epoch 20 | `5e-5` | [Unfreeze at 20](configs/libero_unfreeze20_lr5e-5_roll_jepa.yaml) |
-| 2 | Fine-tune from epoch 30 | `1e-4` | [Unfreeze at 30](configs/libero_unfreeze30_roll_jepa.yaml) |
-| 3 | Keep frozen for all 45 epochs | `1e-4` | [Always frozen](configs/libero_frozen_roll_jepa.yaml) |
+    M0 --> E0["共享视觉编码器<br/>ResNet-18 + 3层 Adapter<br/>Concat → z_t (768D)"]:::enc
+    W0 --> E0
 
-Experiments 1 and 2 differ in both the unfreezing epoch and the vision learning rate. The training instructions below reproduce the settings of experiment 2. To fine-tune the backbone from the first update in a separate run, set `model.vision_encoder.unfreeze_epoch` to `1`.
+    M16 --> E16["同一编码器 (权重共享)<br/>无 EMA / 无 StopGrad<br/>Concat → z_{t+16} (768D)"]:::enc
+    W16 --> E16
 
-## Data preparation
+    E0 --> A0["Action MLP (3×1024)<br/>输入: z_t(768)+task(384)+state_t(7)=1159D"]:::mlp
+    A0 --> L1["L_act(t)<br/>Masked L1 (16×7)"]:::loss
 
-Download the following six archives from [Roll-JEPA on ModelScope](https://modelscope.cn/models/yangfan97/roll_jepa_libero/files).
+    E0 --> BPTT["循环潜空间预测器 (仅训练)<br/>4 步 BPTT × 每步 4 动作<br/>[ẑ(768) + Proj(28→384)] → ẑ_next(768)"]:::bptt
+    BPTT --> LMSE["L_JEPA<br/>MSE(ẑ_{t+16}, z_{t+16})"]:::loss
+    E16 --> LMSE
 
-| Archive | Contents |
-| --- | --- |
-| `LIBERO-master.zip` | LIBERO checkout, task definitions and assets |
-| `libero_goal.zip`, `libero_spatial.zip`, `libero_object.zip`, `libero_10.zip` | Original HDF5 demonstrations for the four suites |
-| `libero_render_support.zip` | Rendering scripts, verification tools and a separate rendering README |
-
-**Follow the README inside `libero_render_support.zip` to regenerate the training data.** The training loader expects the converted, pre-action 224 × 224 episodes. The original demonstration files have a different layout and observation timing.
-
-### Match the simulator versions
-
-The reference data were rendered using **MuJoCo 3.3.7** and **robosuite 1.4.1**. Changing MuJoCo versions can change the simulated trajectories and rendered observations. Use the same versions, LIBERO checkout, assets and camera conventions for rendering and evaluation. If the simulator or preprocessing changes, render into a fresh directory to avoid mixing incompatible episodes.
-
-The bundled LIBERO requirements file lists robosuite 1.4.0 and Gym 0.25.2. The reference conversion used **robosuite 1.4.1 and Gym 0.26.2**. Check the installed versions after setting up LIBERO.
-
-### Restore each frame from its recorded state
-
-Load each demonstration's scene XML once. For every time step `t`, restore `states[t]`, render the image and read the robot pose **before** executing `actions[t]`. Pair that observation with the recorded action.
-
-```python
-# Conceptual rendering loop after loading this demonstration's scene XML.
-for state, action in zip(states, actions):
-    observation = env.set_init_state(state)
-    # Save the cameras and pose from this observation alongside action.
+    E16 --> A16["同一 Action MLP<br/>输入: z_{t+16}+task+state_{t+16}"]:::mlp
+    A16 --> L2["L_act(t+16)<br/>Masked L1 (16×7)"]:::loss
 ```
 
-Replaying all actions sequentially from the first frame can accumulate numerical errors. Even a small change in contact timing can alter the final object pose enough for a successful demonstration to fail the simulator's success check. Restoring each recorded state independently avoids carrying that error into the next frame. The renderer never calls `env.step()` to generate training images.
+> **训练总目标**：$\mathcal{L} = \mathcal{L}_{\mathrm{act}}(t) + \mathcal{L}_{\mathrm{act}}(t+16) + \operatorname{MSE}(\hat{z}_{t+16}, z_{t+16})$。
 
-The final saved state precedes the last action. In the reference conversion, 14 demonstrations did not yet satisfy the task condition at that point, although all 14 had a final recorded reward of 1. Keep these demonstrations. This diagnostic is separate from the policy success rate above.
+---
 
-### Render and verify
+## 3. 🚀 部署的框架图（25Hz 真机闭环）
 
-Use the rendering toolkit's environment instructions. The following example assumes a Bash shell with the six archives in the current directory. Allow at least 40 GiB of additional space for rendered data. Keep the exported variables in the same shell for evaluation.
+真机部署工程独立存放在 [`rebot_rs_deploy/`](rebot_rs_deploy/)，推理与训练解耦。策略主路径直接输出 7D 绝对关节角；**任何末端位姿 / 笛卡尔控制需求严格委托 Seeed Studio 官方 IK**，严禁自写 IK；所有指令下发前均强制经过 `JointSafetyGuard` 安全护栏。
+
+```mermaid
+flowchart TB
+    classDef input fill:#0ea5e9,stroke:#0284c7,color:#fff,font-weight:bold
+    classDef infer fill:#6366f1,stroke:#4f46e5,color:#fff,font-weight:bold
+    classDef guard fill:#ef4444,stroke:#dc2626,color:#fff,font-weight:bold
+    classDef ctrl fill:#10b981,stroke:#059669,color:#fff,font-weight:bold
+    classDef ik fill:#f59e0b,stroke:#d97706,color:#fff,font-weight:bold
+
+    subgraph SRC["1. 观测输入 (25Hz 同步)"]
+        CAM["双目相机 / HDF5 回放 / 合成帧<br/>main + wrist: 640×480 → 224×224 (INTER_AREA)"]:::input
+        FB["ReBot RS CAN0 反馈 / Mock 状态<br/>当前 7D 关节角 (degrees)"]:::input
+        TASK["任务指令解析<br/>支持 ID (0~19) / 英文 / 中文任务名"]:::input
+    end
+
+    subgraph INF["2. 策略推理与平滑 (infer_rebot_rs.py)"]
+        POL["RollJEPAReBotPolicyRunner<br/>仅编码器 + Action MLP (无 Predictor)<br/>输出 (16, 7) 绝对关节角 (degrees)"]:::infer
+        SMOOTH["ActionChunkController<br/>8 步动作块队列 / 可选 Temporal Ensembling 平滑"]:::infer
+        POL --> SMOOTH
+    end
+
+    subgraph SAFE["3. 统一安全护栏 (robot_interface.py)"]
+        GUARD["JointSafetyGuard (真机与 --dry_run 共用)<br/>• NaN / Inf 拦截<br/>• 单步限幅: 臂/腕 ±3.0° · 夹爪 ±12.0°<br/>• 7D 关节软限位 (含 2.0° 余量, 夹爪 0~310.12°)"]:::guard
+    end
+
+    subgraph ACT["4. 执行路径与官方 IK 适配"]
+        JOINT["策略主路径: send_joint_target_deg()<br/>SocketCAN (can0) MIT 模式直发 7D 目标"]:::ctrl
+        IK["可选笛卡尔路径: send_cartesian_target()<br/>official_ik.py → 严格调用官方 ReBot RS IK<br/>(lerobot-teleoperator-rebot-vr / 官方 SDK)"]:::ik
+    end
+
+    ESTOP["安全退出与急停机制<br/>Ctrl+C 或连续 5 次反馈异常 → 停发 → 平滑回零 → 卸力 → 释放相机"]:::guard
+
+    CAM --> POL
+    FB --> POL
+    TASK --> POL
+    SMOOTH --> GUARD
+    IK --> GUARD
+    GUARD --> JOINT
+    GUARD -.异常 / SIGINT.-> ESTOP
+```
+
+---
+
+## 4. 📦 我们的数据来自哪里
+
+* **数据源**：Hugging Face 公开真机数据集 [`Wangzhaowu/rebot_b601_rs_single_arm_block_stacking`](https://huggingface.co/datasets/Wangzhaowu/rebot_b601_rs_single_arm_block_stacking)（LeRobot `v3.0` 格式）。
+* **采集栈**：使用 [`lerobot-teleoperator-rebot-vr`](https://github.com/Seeed-Projects/lerobot-teleoperator-rebot-vr) 在真实 ReBot B601 RS 右臂上通过 VR 遥操作录制，记录经过限幅后实际发送给电机的绝对关节目标与双目视频流。
+* **规模与任务**：共 **60 条示教轨迹、35,185 帧**（25 FPS，约 23.5 分钟），覆盖红、绿、黄、浅蓝、深蓝 5 色积木两两叠放的 **20 个有序颜色对任务**（含多色干扰物与重抓片段）。
+* **预处理与划分**：
+  * `640×480` 双目视频统一使用 `cv2.INTER_AREA` 直接缩放到 `224×224`（完整保留边缘视野，不做 LIBERO 的 180° 翻转）。
+  * 按任务分层划分为 **49 条训练集**（29,107 帧，完整覆盖全部 20 任务，`demo_clean`）+ **11 条验证集**（`demo_val`），归一化 `min/max` 统计严格仅在训练集上计算。
+
+---
+
+## 5. 🏋️ 我们是怎么训练的
+
+### 训练方案要点
+1. **离线转 HDF5**：[`scripts/convert_rebot_lerobot_to_hdf5.py`](scripts/convert_rebot_lerobot_to_hdf5.py) 将 LeRobot v3.0 顺序流式解码为 `224×224` 双目 HDF5（`lzf` 压缩），并输出训练集统计文件 `rebot_b601_stats_proprio7.json` 与 `task_mapping.json`。
+2. **两阶段双目微调**：配置位于 [`configs/rebot_b601_dual_roll_jepa.yaml`](configs/rebot_b601_dual_roll_jepa.yaml)：
+   * ImageNet 预训练 ResNet-18，前 19 个 epoch 冻结骨干，**第 20 epoch 解冻**联合微调（vision LR `5e-5`，heads LR `1e-4`，余弦衰减至 `2e-5`，warmup `500` steps）；
+   * `action_chunk_size = 16`（BPTT `4 × 4`），FP32 参数 + BF16 Autocast + Fused AdamW，`batch_size = 48`，训练 `50 epochs`（`30,300 steps`），每 5 epoch 保存权重。
+3. **离线角度误差验证与自动评估**：
+   * [`scripts/eval_rebot_offline.py`](scripts/eval_rebot_offline.py) 在 11 条验证轨迹上计算反归一化后的真实角度 MAE（degrees）；
+   * [`scripts/report_training_progress.py`](scripts/report_training_progress.py) 自动绘制 Loss 曲线与 7 关节验证 MAE 图表，输出工程可行性判定报告（过拟合 / 坍塌 / 续训建议）。
+
+### 快速复现命令
 
 ```bash
-export BASE="$PWD"
-export LIBERO_HOME="$BASE/LIBERO-master"
-export LIBERO_RAW_DIR="$BASE/libero_dataset_original"
-export DATA224="$BASE/libero_dataset_hdf5_224"
-export MUJOCO_GL=egl PYOPENGL_PLATFORM=egl
-export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+# 1. 创建虚拟环境并安装依赖
+uv venv .venv --python 3.10
+uv pip install --python .venv/bin/python --extra-index-url https://download.pytorch.org/whl/cu128 \
+  --index-strategy unsafe-best-match \
+  torch torchvision omegaconf h5py numpy pandas opencv-python-headless tqdm pyarrow av matplotlib imageio pyyaml
 
-unzip -q LIBERO-master.zip -d "$BASE"
-for suite in libero_goal libero_spatial libero_object libero_10; do
-    unzip -q "$suite.zip" -d "$LIBERO_RAW_DIR"
-done
-unzip -q libero_render_support.zip -d "$DATA224"
-export PYTHONPATH="$LIBERO_HOME${PYTHONPATH:+:$PYTHONPATH}"
+# 2. 下载 LeRobot v3.0 数据集
+hf download Wangzhaowu/rebot_b601_rs_single_arm_block_stacking \
+  --repo-type dataset \
+  --local-dir data/rebot_b601_rs_single_arm_block_stacking
 
-cd "$DATA224"
-export LIBERO_CONFIG_PATH="$DATA224/libero_config"
-if [ -f configure_libero.py ]; then
-    python -B configure_libero.py
-else
-    # Initialize a fresh configuration for the original toolkit.
-    python -B - <<'PY'
-import os
-from pathlib import Path
-import yaml
+# 3. 转换为 224×224 双目 HDF5 + 计算归一化统计
+.venv/bin/python scripts/convert_rebot_lerobot_to_hdf5.py
 
-root = Path(os.environ["LIBERO_HOME"]) / "libero" / "libero"
-cfg = Path(os.environ["LIBERO_CONFIG_PATH"]) / "config.yaml"
-cfg.parent.mkdir(exist_ok=True)
-paths = dict(benchmark_root=str(root), assets=str(root / "assets"),
-             bddl_files=str(root / "bddl_files"), init_states=str(root / "init_files"),
-             datasets=os.environ["LIBERO_RAW_DIR"])
-if cfg.exists() and yaml.safe_load(cfg.read_text()) != paths:
-    raise SystemExit("Choose a fresh LIBERO_CONFIG_PATH before continuing.")
-if not cfg.exists():
-    cfg.write_text(yaml.safe_dump(paths))
-PY
-fi
-python -B -u render_224.py --workers 2
-python -B -u verify_224.py
-python -B -u check_224.py cameras
-python -B -u check_224.py loader
+# 4. 启动双目 Roll-JEPA 训练
+mkdir -p checkpoints/rebot_b601_dual_v1/logs
+.venv/bin/python -u train_roll_jepa.py \
+  --config configs/rebot_b601_dual_roll_jepa.yaml \
+  --save_dir checkpoints \
+  --run_name rebot_b601_dual_v1 \
+  2>&1 | tee checkpoints/rebot_b601_dual_v1/logs/train.log
+
+# 5. 离线角度 MAE 验证与训练曲线绘图评估
+.venv/bin/python scripts/eval_rebot_offline.py \
+  --config checkpoints/rebot_b601_dual_v1/config_roll_jepa.yaml \
+  --checkpoint checkpoints/rebot_b601_dual_v1/checkpoint_epoch_50.pt \
+  --output_json checkpoints/rebot_b601_dual_v1/eval_offline_epoch_50.json
+
+.venv/bin/python scripts/report_training_progress.py \
+  --train_log checkpoints/rebot_b601_dual_v1/logs/train.log \
+  --eval_dir checkpoints/rebot_b601_dual_v1 \
+  --output_dir checkpoints/rebot_b601_dual_v1/report
 ```
 
-The full conversion produces **2,000 demonstrations, 338,575 time steps and 677,150 RGB images**. Each rendered episode follows `$DATA224/<suite>_hdf5_224/<task>/demo_clean/data/episode_XXXXX.hdf5`. Both cameras are stored. The external view is rotated 180° during conversion and the wrist view retains its original orientation. **Do not rotate either view after decoding.** The reported policy uses only `robot0_eye_in_hand` and the first seven values of `proprio` (position and quaternion).
+---
 
-## Train and evaluate
+## 6. 🔧 我们是怎么部署的（真机推理方案）
 
-Run the commands below from the **Roll-JEPA source directory** containing `train_roll_jepa.py`. Keep the data paths exported above. Use a compatible PyTorch and torchvision pair with CUDA support, plus the simulator dependencies listed in the rendering README. The training scripts also import OmegaConf, tqdm, h5py, NumPy, OpenCV and imageio. The pretrained backbone uses torchvision's default ResNet-18 weights. Cache these weights first if training offline.
+详细部署手册与上机前安全清单见 [`rebot_rs_deploy/README.md`](rebot_rs_deploy/README.md)。推荐按以下**三步渐进式上线**：
 
-### 1. Create a machine-local training configuration
-
-The following snippet replaces dataset and normalization paths in a local copy. It leaves the reference YAML unchanged.
+> [!IMPORTANT]
+> 首次接入真机前，务必先完成第 1 步（合成帧测延迟）和第 2 步（HDF5 离线回放验误差与限幅），确认无异常后再连接 `can0` 上电运行；全程保持物理急停在手边。
 
 ```bash
-export PYTHON_BIN="$(command -v python)"
-export CONFIG_PATH="configs/roll_jepa_local.yaml"
-export RUN_NAME="roll_jepa_40tasks"
-python - <<'PY'
-import os
-from pathlib import Path
-from omegaconf import OmegaConf
+# Step 1 · 无硬件合成帧演练（验证 checkpoint 加载与 25Hz 推理耗时）
+.venv/bin/python rebot_rs_deploy/infer_rebot_rs.py \
+  --deploy_config rebot_rs_deploy/config_rebot_rs.yaml \
+  --checkpoint checkpoints/rebot_b601_dual_v1/checkpoint_epoch_50.pt \
+  --task 0 --dry_run --max_steps 50
 
-root = Path(os.environ["DATA224"]).resolve()
-cfg = OmegaConf.load("configs/libero_unfreeze30_roll_jepa.yaml")
-for suite in cfg.dataset.task_suites:
-    folder = root / f"{suite}_hdf5_224"
-    episodes = list(folder.glob("*/demo_clean/data/*.hdf5"))
-    if len(episodes) != 500:
-        raise RuntimeError(f"Expected 500 episodes in {folder}, found {len(episodes)}")
-    cfg.dataset.dataset_dirs[suite] = str(folder)
-cfg.dataset.norm_stats_path = str(root / "libero_all_stats_proprio7.json")
-OmegaConf.save(cfg, os.environ["CONFIG_PATH"])
-PY
-python scripts/calculate_joint_stats_roll_jepa.py --config "$CONFIG_PATH"
+# Step 2 · 离线 HDF5 验证集回放（核对每关节开环 MAE 与限幅触发统计）
+.venv/bin/python rebot_rs_deploy/infer_rebot_rs.py \
+  --deploy_config rebot_rs_deploy/config_rebot_rs.yaml \
+  --checkpoint checkpoints/rebot_b601_dual_v1/checkpoint_epoch_50.pt \
+  --task "stack the light blue block on the green block" \
+  --dry_run --replay_hdf5 data/rebot_b601_rs_hdf5_224/rebot_b601_rs/<task_slug>/demo_val/data/episode_XXXXX.hdf5
+
+# Step 3 · 真实 ReBot B601 RS 25Hz 闭环推理（支持中/英文任务名或 ID）
+.venv/bin/python rebot_rs_deploy/infer_rebot_rs.py \
+  --deploy_config rebot_rs_deploy/config_rebot_rs.yaml \
+  --checkpoint checkpoints/rebot_b601_dual_v1/checkpoint_epoch_50.pt \
+  --task "将浅蓝色方块叠放到绿色方块上" \
+  --temporal_ensemble_alpha 0.0
 ```
 
-### 2. Train jointly and evaluate epoch 44
+---
 
-```bash
-EVAL_WORKERS=2 NUM_TRIALS=50 SEED=8 bash scripts/train_eval_roll_jepa.sh 44
-```
+## 📂 项目目录结构
 
-The wrapper trains for the configured 45 epochs and evaluates the selected checkpoint on all four suites. To evaluate the three checkpoints in the table, pass `36 40 44` in place of `44`. The argument `44` selects the evaluation checkpoint. Increase `EVAL_WORKERS` if GPU memory permits. The training script defaults to seed 8. The wrapper's `SEED` variable controls evaluation.
-
-| Reference setting | Value |
-| --- | --- |
-| Visual input | One 224 × 224 wrist RGB image |
-| Encoder and adapter | Pretrained ResNet-18, three attention layers, one learned query, 384-dimensional output |
-| Action head and predictor | Separate MLPs with three hidden layers of width 1,024 |
-| Dropout | 0.08 in the action head, 0 in the adapter and predictor |
-| Batch size / epochs | 192 / 45 |
-| Optimizer | AdamW, FP32 parameters and optimizer states, BF16 autocast where supported |
-| Learning rate | 1,000 warmup steps to 1e-4, then cosine decay to 4e-5 |
-| Prediction / execution horizon | Predict 16 actions, execute the first 9, then replan |
-
-### 3. Evaluate an existing run
-
-```bash
-SKIP_TRAIN=1 EVAL_WORKERS=2 NUM_TRIALS=50 SEED=8 bash scripts/train_eval_roll_jepa.sh 44
-```
-
-The wrapper reads `checkpoints/$RUN_NAME/config_roll_jepa.yaml` and `checkpoint_epoch_44.pt` from the same run directory. Keep the corresponding normalization file accessible. Find each suite's `success_rates.json` under `log/rollout_roll_jepa/$RUN_NAME/<suite>/checkpoint_epoch_44/`. Check that `complete` is true, `total_episodes` is 500 and `total_skipped_episodes` is zero for every suite before aggregating results.
-
-## Temporally factorized latent prediction
-
-Let $h = nk$, where $n$ is the number of predictor updates and $k$ is the number of expert actions per update. Starting from the current encoding $z_t$, the same predictor processes consecutive groups of actions.
-
-$$
-\hat z_t = z_t, \qquad
-\hat z_{t+(i+1)k} =
-g_\theta\!\left(\hat z_{t+ik}, a_{t+ik:t+(i+1)k-1}\right),
-\quad i=0,\ldots,n-1.
-$$
-
-Only the final prediction is matched to the encoded future observation. The shared action head receives the observed latent, task embedding and pose at each endpoint. With the reference weights, the objective is
-
-$$
-\mathcal L =
-\mathcal L_{\mathrm{act}}(t)
-+ \mathcal L_{\mathrm{act}}(t+h)
-+ \operatorname{MSE}(\hat z_{t+h},z_{t+h}).
-$$
-
-The two action terms use masked L1 regression on normalized expert action chunks. The latent loss ignores samples without a valid future observation. Gradients flow through every predictor update and into the shared trainable encoder. During deployment, the action head predicts directly from the current inputs.
-
-When changing the horizon, keep `common.action_chunk_size` equal to `model.future_feature_bptt.steps` multiplied by `model.future_feature_bptt.action_chunk_size`. The execution horizon is controlled separately by `inference.action_execution_horizon`.
-
-## Code guide
-
-| File | Purpose |
-| --- | --- |
-| [models/vision_encoder.py](models/vision_encoder.py) | ResNet-18 features and learned-query adapter |
-| [models/policy.py](models/policy.py) | Action prediction and recurrent latent rollout |
-| [models/losses.py](models/losses.py) | Masked action and latent losses |
-| [dataloader/libero_dataset.py](dataloader/libero_dataset.py) | Endpoint sampling, padding and masks |
-| [train_roll_jepa.py](train_roll_jepa.py) | Optimization, backbone schedule and checkpointing |
-| [eval_parallel_roll_jepa.py](eval_parallel_roll_jepa.py) | Parallel evaluation and per-task results |
+| 路径 | 说明 |
+| :--- | :--- |
+| `models/` · `dataloader/` · `train_roll_jepa.py` | Roll-JEPA 核心网络、数据集与训练入口 |
+| `configs/rebot_b601_dual_roll_jepa.yaml` | ReBot B601 RS 双目训练超参配置 |
+| `scripts/convert_rebot_lerobot_to_hdf5.py` | LeRobot v3.0 → `224×224` 双目 HDF5 转换与统计 |
+| `scripts/eval_rebot_offline.py` | 验证集真实角度（degrees）MAE 离线评测 |
+| `scripts/report_training_progress.py` | 训练曲线绘图与工程可行性自动评估 |
+| `rebot_rs_deploy/` | ReBot B601 RS 独立真机部署工程（25Hz 闭环 + 安全护栏 + 官方 IK 适配） |
