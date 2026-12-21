@@ -17,6 +17,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.ticker import ScalarFormatter  # noqa: E402
 
+DEFAULT_GRIPPER_RANGE_DEG = 310.12
+
 DEFAULT_JOINT_NAMES = [
     "shoulder_pan",
     "shoulder_lift",
@@ -168,6 +170,8 @@ def _extract_per_joint_mae(payload: Dict[str, Any]) -> Dict[str, float]:
         joint_names = DEFAULT_JOINT_NAMES
 
     candidate_keys = (
+        "per_joint_chunk_mae_deg",
+        "per_joint_step0_mae_deg",
         "per_joint_mae",
         "per_joint_mae_deg",
         "joint_mae",
@@ -252,6 +256,13 @@ def parse_eval_dir(eval_dir: Optional[Path]) -> List[Dict[str, Any]]:
             continue
 
         per_joint_mae = _extract_per_joint_mae(payload)
+        per_joint_step0 = payload.get("per_joint_step0_mae_deg")
+        if not isinstance(per_joint_step0, dict):
+            per_joint_step0 = {}
+        per_joint_full16 = payload.get("per_joint_full16_mae_deg")
+        if not isinstance(per_joint_full16, dict):
+            per_joint_full16 = {}
+
         arm_joints = [j for j in DEFAULT_JOINT_NAMES[:6] if j in per_joint_mae]
         if not arm_joints and len(per_joint_mae) >= 6:
             arm_joints = list(per_joint_mae.keys())[:6]
@@ -259,6 +270,7 @@ def parse_eval_dir(eval_dir: Optional[Path]) -> List[Dict[str, Any]]:
         arm_mae = _extract_scalar(
             payload,
             (
+                "chunk_arm_mae_deg",
                 "arm_mae",
                 "arm_mae_deg",
                 "arm_joint_mae",
@@ -266,19 +278,32 @@ def parse_eval_dir(eval_dir: Optional[Path]) -> List[Dict[str, Any]]:
                 "mean_arm_mae",
                 "mean_arm_mae_deg",
                 "arm_6dof_mae",
+                "step0_arm_mae_deg",
             ),
         )
         if arm_mae is None and arm_joints:
             arm_mae = sum(per_joint_mae[j] for j in arm_joints) / len(arm_joints)
 
+        step0_arm_mae = _extract_scalar(payload, ("step0_arm_mae_deg",))
+        full16_arm_mae = _extract_scalar(payload, ("full16_arm_mae_deg",))
+
         gripper_mae = _extract_scalar(
             payload,
-            ("gripper_mae", "gripper_mae_deg", "mean_gripper_mae"),
+            (
+                "chunk_gripper_mae_deg",
+                "gripper_mae",
+                "gripper_mae_deg",
+                "mean_gripper_mae",
+                "step0_gripper_mae_deg",
+            ),
         )
         if gripper_mae is None and "gripper" in per_joint_mae:
             gripper_mae = per_joint_mae["gripper"]
         elif gripper_mae is None and len(per_joint_mae) >= 7:
             gripper_mae = list(per_joint_mae.values())[6]
+
+        step0_gripper_mae = _extract_scalar(payload, ("step0_gripper_mae_deg",))
+        full16_gripper_mae = _extract_scalar(payload, ("full16_gripper_mae_deg",))
 
         overall_mae = _extract_scalar(
             payload,
@@ -292,11 +317,22 @@ def parse_eval_dir(eval_dir: Optional[Path]) -> List[Dict[str, Any]]:
                 "epoch": epoch,
                 "file": str(path),
                 "arm_mae": arm_mae,
+                "step0_arm_mae": step0_arm_mae,
+                "full16_arm_mae": full16_arm_mae,
                 "gripper_mae": gripper_mae,
+                "step0_gripper_mae": step0_gripper_mae,
+                "full16_gripper_mae": full16_gripper_mae,
                 "overall_mae": overall_mae,
+                "val_total_loss": _extract_scalar(payload, ("val_total_loss",)),
+                "val_current_action_loss": _extract_scalar(payload, ("val_current_action_loss",)),
+                "val_next_action_loss": _extract_scalar(payload, ("val_next_action_loss",)),
+                "val_future_feature_loss": _extract_scalar(payload, ("val_future_feature_loss",)),
                 "per_joint_mae": per_joint_mae,
+                "per_joint_step0_mae": per_joint_step0,
+                "per_joint_full16_mae": per_joint_full16,
                 "unit": payload.get("unit", "deg"),
-                "num_samples": payload.get("num_samples")
+                "num_samples": payload.get("val_frames")
+                or payload.get("num_samples")
                 or payload.get("num_val_samples")
                 or payload.get("val_samples"),
             }
@@ -476,39 +512,40 @@ def plot_validation_assessment(
     ax = axes[0]
     epochs = [r["epoch"] for r in eval_records]
     arm_vals = [r["arm_mae"] for r in eval_records]
+    step0_arm_vals = [r.get("step0_arm_mae") for r in eval_records]
     grip_vals = [r["gripper_mae"] for r in eval_records]
-    all_vals = [r["overall_mae"] for r in eval_records]
+    val_loss_vals = [r.get("val_total_loss") for r in eval_records]
 
     if any(_is_finite(v) for v in arm_vals):
         pts = [(e, v) for e, v in zip(epochs, arm_vals) if _is_finite(v)]
         ex, ey = zip(*pts)
-        ax.plot(list(ex), list(ey), marker="o", linewidth=2.2, color="#1f78b4", label="Arm 6-Joint Mean MAE")
+        ax.plot(list(ex), list(ey), marker="o", linewidth=2.3, color="#1f78b4", label="Arm 6-Joint MAE (Exec-8 Chunk)")
         for x_pt, y_pt in pts:
-            ax.annotate(f"{y_pt:.2f}°", (x_pt, y_pt), textcoords="offset points", xytext=(0, 7), ha="center", fontsize=8.5, color="#1f78b4")
+            ax.annotate(f"{y_pt:.2f}°", (x_pt, y_pt), textcoords="offset points", xytext=(0, 7), ha="center", fontsize=8, color="#1f78b4")
+
+    if any(_is_finite(v) for v in step0_arm_vals):
+        pts = [(e, v) for e, v in zip(epochs, step0_arm_vals) if _is_finite(v)]
+        ex, ey = zip(*pts)
+        ax.plot(list(ex), list(ey), marker="d", linewidth=1.9, linestyle="--", color="#33a02c", label="Arm 6-Joint MAE (Step-0)")
 
     if any(_is_finite(v) for v in grip_vals):
         pts = [(e, v) for e, v in zip(epochs, grip_vals) if _is_finite(v)]
         ex, ey = zip(*pts)
-        ax.plot(list(ex), list(ey), marker="s", linewidth=2.0, linestyle="-.", color="#ff7f00", label="Gripper MAE")
+        ax.plot(list(ex), list(ey), marker="s", linewidth=2.0, linestyle="-.", color="#ff7f00", label="Gripper MAE (Exec-8 Chunk)")
 
-    if any(_is_finite(v) for v in all_vals):
-        pts = [(e, v) for e, v in zip(epochs, all_vals) if _is_finite(v)]
-        ex, ey = zip(*pts)
-        ax.plot(list(ex), list(ey), marker="^", linewidth=1.5, linestyle=":", color="#6a3d9a", alpha=0.8, label="Overall 7-Joint MAE")
-
-    ax.axhline(arm_threshold, color="#e31a1c", linestyle="--", linewidth=1.4, label=f"Arm Feasibility Ref ({arm_threshold:.1f}°)")
-    ax.axhline(2.5, color="#33a02c", linestyle=":", linewidth=1.3, label="Strong Target (2.5°)")
+    ax.axhline(arm_threshold, color="#e31a1c", linestyle="--", linewidth=1.4, label=f"Arm Ref ({arm_threshold:.1f}°)")
+    ax.axhline(2.5, color="#33a02c", linestyle=":", linewidth=1.2, label="Strong Target (2.5°)")
 
     if _is_finite(best_rec.get("arm_mae")):
         ax.scatter(
             [best_rec["epoch"]],
             [best_rec["arm_mae"]],
-            s=95,
+            s=105,
             facecolors="none",
             edgecolors="#e31a1c",
-            linewidths=2.0,
+            linewidths=2.1,
             zorder=6,
-            label=f"Best Epoch {best_rec['epoch']} ({best_rec['arm_mae']:.2f}°)",
+            label=f"Best Ep {best_rec['epoch']} ({best_rec['arm_mae']:.2f}°)",
         )
 
     ax.set_title("Validation MAE Trend Across Checkpoints", fontsize=11, fontweight="bold")
@@ -517,48 +554,91 @@ def plot_validation_assessment(
     ax.set_xticks(epochs)
     ax.set_ylim(bottom=0.0)
     ax.grid(True, linestyle="--", alpha=0.35)
-    ax.legend(loc="best", fontsize=8.5)
 
-    # Right subplot: Best epoch per-joint MAE bar chart
+    # Optional secondary axis for val_total_loss
+    if any(_is_finite(v) for v in val_loss_vals):
+        pts = [(e, v) for e, v in zip(epochs, val_loss_vals) if _is_finite(v)]
+        ex, ey = zip(*pts)
+        ax2 = ax.twinx()
+        ax2.plot(list(ex), list(ey), marker="^", linewidth=1.4, linestyle=":", color="#6a3d9a", alpha=0.75, label="Val Total Loss")
+        ax2.set_ylabel("Val Total Loss", color="#6a3d9a", fontsize=9.5)
+        ax2.tick_params(axis="y", labelcolor="#6a3d9a")
+        h1, l1 = ax.get_legend_handles_labels()
+        h2, l2 = ax2.get_legend_handles_labels()
+        ax.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=7.8)
+    else:
+        ax.legend(loc="best", fontsize=8.2)
+
+    # Right subplot: Best epoch per-joint MAE bar chart (Exec-8 Chunk vs Step-0)
     ax = axes[1]
     per_joint = best_rec.get("per_joint_mae", {})
+    per_joint_step0 = best_rec.get("per_joint_step0_mae", {})
     if per_joint:
         ordered_names = [j for j in DEFAULT_JOINT_NAMES if j in per_joint]
         for j in per_joint:
             if j not in ordered_names:
                 ordered_names.append(j)
         values = [per_joint[j] for j in ordered_names]
-        colors = []
-        for j, v in zip(ordered_names, values):
-            if j == "gripper":
-                colors.append("#ff7f00" if v <= gripper_threshold else "#d95f02")
-            else:
-                colors.append("#2b8cbe" if v <= arm_threshold else "#e31a1c")
+        has_step0 = all(j in per_joint_step0 for j in ordered_names)
 
-        bars = ax.bar(range(len(ordered_names)), values, color=colors, edgecolor="#333333", linewidth=0.7, width=0.62)
-        for bar, val in zip(bars, values):
-            ax.text(
-                bar.get_x() + bar.get_width() / 2.0,
-                val + max(values) * 0.02 + 0.05,
-                f"{val:.2f}°",
-                ha="center",
-                va="bottom",
-                fontsize=9,
-                fontweight="bold",
+        x_pos = list(range(len(ordered_names)))
+        if has_step0:
+            step0_vals = [per_joint_step0[j] for j in ordered_names]
+            w = 0.36
+            bars_s0 = ax.bar(
+                [x - w / 2 for x in x_pos],
+                step0_vals,
+                width=w,
+                color=["#74c476" if j != "gripper" else "#fdae6b" for j in ordered_names],
+                edgecolor="#333333",
+                linewidth=0.6,
+                label="Step-0 MAE",
             )
+            bars_ch = ax.bar(
+                [x + w / 2 for x in x_pos],
+                values,
+                width=w,
+                color=[
+                    ("#ff7f00" if v <= gripper_threshold else "#d95f02")
+                    if j == "gripper"
+                    else ("#2b8cbe" if v <= arm_threshold else "#e31a1c")
+                    for j, v in zip(ordered_names, values)
+                ],
+                edgecolor="#333333",
+                linewidth=0.6,
+                label="Exec-8 Chunk MAE",
+            )
+            max_val = max(max(values), max(step0_vals))
+            for bar, val in zip(bars_s0, step0_vals):
+                ax.text(bar.get_x() + bar.get_width() / 2.0, val + max_val * 0.015 + 0.04, f"{val:.2f}", ha="center", va="bottom", fontsize=7.5, color="#238b45")
+            for bar, val in zip(bars_ch, values):
+                ax.text(bar.get_x() + bar.get_width() / 2.0, val + max_val * 0.015 + 0.04, f"{val:.2f}", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color="#111111")
+        else:
+            colors = []
+            for j, v in zip(ordered_names, values):
+                if j == "gripper":
+                    colors.append("#ff7f00" if v <= gripper_threshold else "#d95f02")
+                else:
+                    colors.append("#2b8cbe" if v <= arm_threshold else "#e31a1c")
+            max_val = max(values)
+            bars = ax.bar(x_pos, values, color=colors, edgecolor="#333333", linewidth=0.7, width=0.62)
+            for bar, val in zip(bars, values):
+                ax.text(bar.get_x() + bar.get_width() / 2.0, val + max_val * 0.02 + 0.05, f"{val:.2f}°", ha="center", va="bottom", fontsize=9, fontweight="bold")
+
         ax.axhline(arm_threshold, color="#e31a1c", linestyle="--", linewidth=1.4, label=f"Arm Ref ({arm_threshold:.1f}°)")
-        ax.axhline(2.5, color="#33a02c", linestyle=":", linewidth=1.3, label="Strong Target (2.5°)")
-        ax.set_xticks(range(len(ordered_names)))
+        ax.axhline(2.5, color="#33a02c", linestyle=":", linewidth=1.2, label="Strong Target (2.5°)")
+        ax.set_xticks(x_pos)
         ax.set_xticklabels(ordered_names, rotation=25, ha="right", fontsize=9)
-        ax.set_ylim(0.0, max(max(values) * 1.18, arm_threshold * 1.25))
-        ax.legend(loc="upper right", fontsize=8.5)
+        ax.set_ylim(0.0, max(max_val * 1.22, arm_threshold * 1.25))
+        ax.legend(loc="upper left", fontsize=8.0)
     else:
         ax.text(0.5, 0.5, "Per-joint MAE not present in eval JSON", ha="center", va="center", transform=ax.transAxes)
 
     best_arm_str = f"{best_rec['arm_mae']:.2f}°" if _is_finite(best_rec.get("arm_mae")) else "N/A"
+    best_s0_str = f", Step-0: {best_rec['step0_arm_mae']:.2f}°" if _is_finite(best_rec.get("step0_arm_mae")) else ""
     ax.set_title(
-        f"Best Epoch (ep {best_rec['epoch']}) Per-Joint MAE (Arm Mean: {best_arm_str})",
-        fontsize=11,
+        f"Best Ep {best_rec['epoch']} Per-Joint MAE (Chunk Arm: {best_arm_str}{best_s0_str})",
+        fontsize=10.5,
         fontweight="bold",
     )
     ax.set_ylabel("MAE (deg)")
@@ -647,14 +727,32 @@ def assess_training(
         else:
             best_eval = eval_records[-1]
 
+    best_grip_pct = (
+        round(float(best_eval["gripper_mae"]) / DEFAULT_GRIPPER_RANGE_DEG * 100.0, 2)
+        if (best_eval and _is_finite(best_eval.get("gripper_mae")))
+        else None
+    )
+    best_step0_grip_pct = (
+        round(float(best_eval["step0_gripper_mae"]) / DEFAULT_GRIPPER_RANGE_DEG * 100.0, 2)
+        if (best_eval and _is_finite(best_eval.get("step0_gripper_mae")))
+        else None
+    )
+
     validation_summary = {
         "num_eval_checkpoints": len(eval_records),
         "evaluated_epochs": [r["epoch"] for r in eval_records],
         "best_epoch": best_eval["epoch"] if best_eval else None,
         "best_arm_mae_deg": best_eval["arm_mae"] if best_eval else None,
+        "best_step0_arm_mae_deg": best_eval.get("step0_arm_mae") if best_eval else None,
+        "best_full16_arm_mae_deg": best_eval.get("full16_arm_mae") if best_eval else None,
         "best_gripper_mae_deg": best_eval["gripper_mae"] if best_eval else None,
+        "best_gripper_mae_pct_of_310_12deg": best_grip_pct,
+        "best_step0_gripper_mae_deg": best_eval.get("step0_gripper_mae") if best_eval else None,
+        "best_step0_gripper_mae_pct_of_310_12deg": best_step0_grip_pct,
+        "best_val_total_loss": best_eval.get("val_total_loss") if best_eval else None,
         "best_overall_mae_deg": best_eval["overall_mae"] if best_eval else None,
         "best_per_joint_mae_deg": best_eval["per_joint_mae"] if best_eval else {},
+        "best_per_joint_step0_mae_deg": best_eval.get("per_joint_step0_mae", {}) if best_eval else {},
         "overfitting_detected": overfitting_detected,
     }
 
@@ -725,8 +823,9 @@ def assess_training(
                 f"最佳 checkpoint 为 epoch {best_eval['epoch']}，6 臂关节平均 MAE = {best_arm:.2f}°（{quality_tag}），达到预设阈值 <= {arm_threshold:.1f}°。"
             )
             if best_grip is not None:
+                grip_pct_str = f"（占 {DEFAULT_GRIPPER_RANGE_DEG:.2f}° 全行程的 {best_grip_pct:.2f}%）" if best_grip_pct is not None else ""
                 diagnostics.append(
-                    f"夹爪 MAE = {best_grip:.2f}°（阈值 <= {gripper_threshold:.1f}°），处于合理范围。"
+                    f"夹爪 Exec-8 MAE = {best_grip:.2f}°{grip_pct_str}（阈值 <= {gripper_threshold:.1f}°），处于合理范围。"
                 )
             if overfitting_detected:
                 diagnostics.append(

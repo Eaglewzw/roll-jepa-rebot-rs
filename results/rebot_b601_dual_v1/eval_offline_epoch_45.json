@@ -1,0 +1,48 @@
+{
+  "checkpoint": "checkpoints/rebot_b601_dual_v1/checkpoint_epoch_45.pt",
+  "config": "checkpoints/rebot_b601_dual_v1/config_roll_jepa.yaml",
+  "epoch": 45,
+  "global_step": 27270,
+  "val_episodes": 11,
+  "val_frames": 6078,
+  "val_tasks": 11,
+  "action_execution_horizon": 8,
+  "action_chunk_size": 16,
+  "val_total_loss": 0.11171027955970861,
+  "val_current_action_loss": 0.055123478524183395,
+  "val_next_action_loss": 0.05549358745884272,
+  "val_future_feature_loss": 0.001093213768763953,
+  "step0_arm_mae_deg": 2.4163026007064348,
+  "chunk_arm_mae_deg": 2.860903789677607,
+  "full16_arm_mae_deg": 3.624639931825124,
+  "step0_gripper_mae_deg": 5.064712999098667,
+  "chunk_gripper_mae_deg": 6.661582949578328,
+  "full16_gripper_mae_deg": 9.987495630416252,
+  "per_joint_step0_mae_deg": {
+    "shoulder_pan": 3.437913202579823,
+    "shoulder_lift": 2.284464210909266,
+    "elbow_flex": 2.7461524115223837,
+    "wrist_flex": 1.6040662776678187,
+    "wrist_yaw": 1.8922972916721974,
+    "wrist_roll": 2.5329222098871202,
+    "gripper": 5.064712999098667
+  },
+  "per_joint_chunk_mae_deg": {
+    "shoulder_pan": 3.8750487686172193,
+    "shoulder_lift": 2.7888419510897977,
+    "elbow_flex": 3.3416155660217326,
+    "wrist_flex": 2.083077423236968,
+    "wrist_yaw": 2.2376406526403168,
+    "wrist_roll": 2.8391983764596076,
+    "gripper": 6.661582949578328
+  },
+  "per_joint_full16_mae_deg": {
+    "shoulder_pan": 4.454890844418419,
+    "shoulder_lift": 3.711610659736975,
+    "elbow_flex": 4.286928339315712,
+    "wrist_flex": 2.907468352418376,
+    "wrist_yaw": 2.8345395766412165,
+    "wrist_roll": 3.552401818420045,
+    "gripper": 9.987495630416252
+  }
+}
