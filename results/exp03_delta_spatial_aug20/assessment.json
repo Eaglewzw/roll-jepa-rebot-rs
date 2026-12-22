@@ -1,0 +1,115 @@
+{
+  "generated_at_utc": "2026-12-22T11:45:14.035752+00:00",
+  "feasible": false,
+  "status": "OVERFITTING",
+  "dual_gate_enabled": true,
+  "thresholds": {
+    "arm_mae_deg": 2.5,
+    "gripper_mae_deg": 5.0,
+    "wrist_blackout_gripper_min_deg": 15.0,
+    "wrist_blackout_arm_min_deg": 4.0,
+    "proprio_plus3_arm_abs_drift_max_deg": 1.5
+  },
+  "training_summary": {
+    "log_exists": true,
+    "total_logged_points": 3033,
+    "last_step": 60635,
+    "last_epoch": 5,
+    "unfreeze_epoch": 2,
+    "has_nan_or_inf": false,
+    "initial_loss": 2.412632,
+    "final_loss": 0.028762,
+    "convergence_drop_ratio": 0.9880785797419582,
+    "min_epoch_mean_loss": 0.029483,
+    "best_loss_epoch": 5,
+    "final_action_loss": 0.01307,
+    "final_next_action_loss": 0.015651,
+    "final_future_feature_loss": 4.1e-05,
+    "loss_still_decreasing": true
+  },
+  "jepa_collapse_check": {
+    "suspected": false,
+    "reason": null
+  },
+  "validation_summary": {
+    "num_eval_checkpoints": 5,
+    "evaluated_epochs": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "best_epoch": 3,
+    "best_arm_mae_deg": 2.4769795919663418,
+    "best_step0_arm_mae_deg": 1.879309811059894,
+    "best_full16_arm_mae_deg": 3.1789626639204283,
+    "best_gripper_mae_deg": 5.5149941768513955,
+    "best_gripper_mae_pct_of_310_12deg": 1.78,
+    "best_step0_gripper_mae_deg": 3.4165424182571953,
+    "best_step0_gripper_mae_pct_of_310_12deg": 1.1,
+    "best_val_total_loss": 0.12260053808242818,
+    "best_overall_mae_deg": 2.9109816755213496,
+    "best_per_joint_mae_deg": {
+      "shoulder_pan": 2.356556536395973,
+      "shoulder_lift": 2.008574433079783,
+      "elbow_flex": 2.3744593771050106,
+      "wrist_flex": 3.419127895557244,
+      "wrist_yaw": 2.2538815832736914,
+      "wrist_roll": 2.4492777263863506,
+      "gripper": 5.5149941768513955
+    },
+    "best_per_joint_step0_mae_deg": {
+      "shoulder_pan": 1.8158638815439356,
+      "shoulder_lift": 1.3670091544173464,
+      "elbow_flex": 1.7567758062004297,
+      "wrist_flex": 2.77236762052226,
+      "wrist_yaw": 1.8615161855939522,
+      "wrist_roll": 1.702326218081441,
+      "gripper": 3.4165424182571953
+    },
+    "overfitting_detected": true
+  },
+  "diagnostics": [
+    "验证集误差未达标（最佳臂关节 MAE = 2.48° > 2.5°），且后续 epoch 误差回升，判定为过拟合。"
+  ],
+  "recommendations": [
+    "建议增大 action_dropout / vision_dropout、增加数据增强或 weight_decay，并基于验证集执行早停。"
+  ],
+  "visual_sensitivity_gate": {
+    "exp02_baseline": {
+      "wrist_blackout_gripper_delta_deg": 3.5,
+      "wrist_blackout_arm_delta_deg": 1.5,
+      "proprio_plus3_arm_signed_drift_deg": 2.91,
+      "proprio_plus3_arm_abs_drift_deg": 2.91,
+      "proprio_plus3_shortcut_ratio": 0.97
+    },
+    "best_epoch_result": {
+      "available": true,
+      "passed": true,
+      "primary_subset": "pre_grasp",
+      "pre_grasp_frames": 1280,
+      "total_val_frames": 6078,
+      "wrist_blackout_gripper_delta_deg": 45.10736608505249,
+      "wrist_blackout_arm_delta_deg": 8.63098210990429,
+      "main_blackout_gripper_delta_deg": 0.7532897943630814,
+      "main_blackout_arm_delta_deg": 0.5135712725110352,
+      "proprio_plus3_arm_signed_drift_deg": 1.2098475316539408,
+      "proprio_plus3_arm_abs_drift_deg": 1.3057974552735687,
+      "proprio_plus3_shortcut_ratio": 0.4032825105513136,
+      "wrist_gripper_ok": true,
+      "wrist_arm_ok": true,
+      "proprio_drift_ok": true
+    }
+  },
+  "inputs": {
+    "train_log": "experiments/exp03_delta_spatial_aug20/logs/train.log",
+    "eval_dir": "experiments/exp03_delta_spatial_aug20"
+  },
+  "outputs": {
+    "training_curves_png": "experiments/exp03_delta_spatial_aug20/report/training_curves.png",
+    "validation_assessment_png": "experiments/exp03_delta_spatial_aug20/report/validation_assessment.png",
+    "assessment_json": "experiments/exp03_delta_spatial_aug20/report/assessment.json",
+    "visual_sensitivity_gate_png": "experiments/exp03_delta_spatial_aug20/report/visual_sensitivity_gate.png"
+  }
+}

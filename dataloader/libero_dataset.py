@@ -1,6 +1,7 @@
 from collections import OrderedDict
 from pathlib import Path
 
+import cv2
 import h5py
 import numpy as np
 import torch
@@ -9,16 +10,48 @@ from torch.utils.data import Dataset, default_collate
 from utils.image_preprocess_roll_jepa import decode_rgb_png, prepare_libero_rgb_uint8
 
 
+def _apply_color_jitter_no_hue(chw_uint8, b_factor, c_factor, s_factor):
+    """Apply brightness/contrast/saturation jitter in RGB space without altering hue."""
+    img = chw_uint8.astype(np.float32)
+    if b_factor != 1.0:
+        img = img * b_factor
+    if c_factor != 1.0:
+        mean = img.mean(axis=(1, 2), keepdims=True)
+        img = (img - mean) * c_factor + mean
+    if s_factor != 1.0:
+        gray = 0.299 * img[0:1] + 0.587 * img[1:2] + 0.114 * img[2:3]
+        img = gray + (img - gray) * s_factor
+    return np.clip(img, 0.0, 255.0).astype(np.uint8)
+
+
+def _apply_affine_chw(chw_uint8, matrix):
+    hwc = np.ascontiguousarray(chw_uint8.transpose(1, 2, 0))
+    height, width = hwc.shape[:2]
+    warped = cv2.warpAffine(
+        hwc,
+        matrix,
+        (width, height),
+        flags=cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+    return np.ascontiguousarray(warped.transpose(2, 0, 1))
+
+
 class LiberoJEPAProprioActionDataset(Dataset):
     def __init__(self, dataset_dir, camera_names, image_size=(224, 224),
                  action_chunk_size=8, data_mode="clean",
-                 hdf5_cache_size=8, use_proprio=True):
+                 hdf5_cache_size=8, use_proprio=True, augmentation=None):
         self.dataset_dir = Path(dataset_dir)
         self.camera_names = tuple(camera_names)
         self.image_size = tuple(image_size)
         self.action_chunk_size = action_chunk_size
+        self.data_mode = data_mode
         self.hdf5_cache_size = hdf5_cache_size
         self.use_proprio = use_proprio
+        self.augmentation = dict(augmentation) if (augmentation and data_mode == "clean") else None
+        self.main_camera_index = (
+            self.camera_names.index("main") if "main" in self.camera_names else None
+        )
         self.file_cache = OrderedDict()
         self.episodes = []
         self.task_names = []
@@ -97,6 +130,54 @@ class LiberoJEPAProprioActionDataset(Dataset):
         mask = indices < length
         return np.clip(indices, 0, length - 1), mask
 
+    def _apply_pair_augmentation(self, pixel_values, future_pixel_values):
+        aug = self.augmentation
+        if not aug:
+            return pixel_values, future_pixel_values
+
+        drop_main = False
+        main_idx = self.main_camera_index
+        p_drop_main = float(aug.get("main_camera_dropout", 0.0))
+        if main_idx is not None and p_drop_main > 0.0 and np.random.rand() < p_drop_main:
+            drop_main = True
+            pixel_values[main_idx] = 0
+            future_pixel_values[main_idx] = 0
+
+        if main_idx is not None and not drop_main:
+            max_trans = float(aug.get("main_affine_translate", 0.0))
+            max_rot = float(aug.get("main_affine_rotate_deg", 0.0))
+            if max_trans > 0.0 or max_rot > 0.0:
+                height, width = pixel_values.shape[2], pixel_values.shape[3]
+                angle = float(np.random.uniform(-max_rot, max_rot)) if max_rot > 0.0 else 0.0
+                tx = float(np.random.uniform(-max_trans, max_trans) * width) if max_trans > 0.0 else 0.0
+                ty = float(np.random.uniform(-max_trans, max_trans) * height) if max_trans > 0.0 else 0.0
+                matrix = cv2.getRotationMatrix2D((width * 0.5, height * 0.5), angle, 1.0)
+                matrix[0, 2] += tx
+                matrix[1, 2] += ty
+                pixel_values[main_idx] = _apply_affine_chw(pixel_values[main_idx], matrix)
+                future_pixel_values[main_idx] = _apply_affine_chw(
+                    future_pixel_values[main_idx], matrix
+                )
+
+        jb = float(aug.get("color_jitter_brightness", 0.0))
+        jc = float(aug.get("color_jitter_contrast", 0.0))
+        js = float(aug.get("color_jitter_saturation", 0.0))
+        if jb > 0.0 or jc > 0.0 or js > 0.0:
+            b_factor = float(np.random.uniform(max(0.0, 1.0 - jb), 1.0 + jb)) if jb > 0.0 else 1.0
+            c_factor = float(np.random.uniform(max(0.0, 1.0 - jc), 1.0 + jc)) if jc > 0.0 else 1.0
+            s_factor = float(np.random.uniform(max(0.0, 1.0 - js), 1.0 + js)) if js > 0.0 else 1.0
+            for cam_idx in range(pixel_values.shape[0]):
+                if drop_main and cam_idx == main_idx:
+                    continue
+                pixel_values[cam_idx] = _apply_color_jitter_no_hue(
+                    pixel_values[cam_idx], b_factor, c_factor, s_factor
+                )
+                future_pixel_values[cam_idx] = _apply_color_jitter_no_hue(
+                    future_pixel_values[cam_idx], b_factor, c_factor, s_factor
+                )
+
+        return pixel_values, future_pixel_values
+
     def __getitem__(self, index):
         (path, task_id, length), anchor = self._locate(index)
         action_indices, action_mask = self._action_indices(anchor, length)
@@ -125,6 +206,11 @@ class LiberoJEPAProprioActionDataset(Dataset):
         if self.hdf5_cache_size <= 0:
             file.close()
 
+        if self.augmentation:
+            pixel_values, future_pixel_values = self._apply_pair_augmentation(
+                pixel_values, future_pixel_values
+            )
+
         return {
             "pixel_values": torch.from_numpy(pixel_values),
             "future_pixel_values": torch.from_numpy(future_pixel_values),
@@ -140,7 +226,8 @@ class LiberoJEPAProprioActionDataset(Dataset):
 
 class LiberoJointJEPAProprioDataset(Dataset):
     def __init__(self, dataset_dirs, task_suites, camera_names, image_size=(224, 224),
-                 action_chunk_size=8, data_mode="clean", hdf5_cache_size=8, use_proprio=True):
+                 action_chunk_size=8, data_mode="clean", hdf5_cache_size=8, use_proprio=True,
+                 augmentation=None):
         self.task_suites = tuple(task_suites)
         self.datasets = []
         self.task_names = []
@@ -155,6 +242,7 @@ class LiberoJointJEPAProprioDataset(Dataset):
                 data_mode=data_mode,
                 hdf5_cache_size=hdf5_cache_size,
                 use_proprio=use_proprio,
+                augmentation=augmentation,
             )
             local_to_global = {}
             for local_id, task_name in enumerate(dataset.task_names):
@@ -198,6 +286,7 @@ def create_jepa_dataset(config):
         data_mode=config.dataset.data_mode,
         use_proprio=config.model.use_proprio,
         hdf5_cache_size=config.system.get("hdf5_cache_size", 8),
+        augmentation=config.dataset.get("augmentation", None),
     )
 
 

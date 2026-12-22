@@ -86,14 +86,15 @@ mkdir -p checkpoints/rebot_b601_dual_v1/logs
 
 ## 6. 📊 实验结果与权重
 
-在同一 **11 条纯净原色验证轨迹（6,078 帧）** 上评测，**Exp 02（20 组离线换色扩增）** 相比 **Exp 01（60 条原色基线）** 臂关节误差大幅下降 **25.8% ~ 32.5%**，全部 6 个臂关节误差均低于 `2.85°`：
+在同一 **11 条纯净原色验证轨迹（6,078 帧）** 上评测（含 **Exp 03 新增视觉敏感度门禁**，彻底打破 proprio 抄近路）：
 
-| 实验 / Checkpoint | Val Total Loss | 6 臂关节 MAE (Step-0 / Exec-8) | 夹爪 MAE (Step-0 / Exec-8) | 推理权重（Git LFS） |
-| :--- | ---: | ---: | ---: | :--- |
-| Exp 01 基线 (60 条, Ep 45) | `0.11171` | `2.42°` / `2.86°` | `5.06° (1.63%)` / `6.66° (2.15%)` | [`exp01_ep45_infer.pt`](results/exp01_baseline_60eps/checkpoint_epoch_45_infer.pt) |
-| **Exp 02 20组换色 (980 条, Ep 4 ★)** | **`0.09050`** | **`1.63°` / `2.12°`** | **`3.95° (1.27%)` / `5.51° (1.78%)`** | **[`exp02_ep4_infer.pt`](results/exp02_recolor_20pairs/checkpoint_epoch_4_infer.pt)** |
+| 实验 / Checkpoint | 6 臂 MAE (Step-0 / Exec-8) | 夹爪 MAE (Step-0 / Exec-8) | 涂黑 `wrist` (夹爪 / 臂) | Proprio `+3°` 抄近路率 | 推理权重（Git LFS） |
+| :--- | ---: | ---: | ---: | ---: | :--- |
+| Exp 01 基线 (60 条, Ep 45) | `2.42°` / `2.86°` | `5.06°` / `6.66°` | — | ~97% ❌ | [`exp01_ep45_infer.pt`](results/exp01_baseline_60eps/checkpoint_epoch_45_infer.pt) |
+| Exp 02 20组换色 (980 条, Ep 4) | `1.63°` / `2.12°` | `3.95°` / `5.51°` | `3.5°` / `1.5°` ❌ | `97.0%` ❌ | [`exp02_ep4_infer.pt`](results/exp02_recolor_20pairs/checkpoint_epoch_4_infer.pt) |
+| **Exp 03 抗捷径+SpatialSoftmax (Ep 3 ★)** | **`1.88°` / `2.48°`** | **`3.42°` / `5.52°`** | **`45.1°` / `8.63°` ✅** | **`40.3%` ✅** | **[`exp03_ep3_infer.pt`](results/exp03_delta_spatial_aug20/checkpoint_epoch_3_infer.pt)** |
 
-* 详细报告与曲线：[`results/exp01_baseline_60eps/`](results/exp01_baseline_60eps/README.md) · [`results/exp02_recolor_20pairs/`](results/exp02_recolor_20pairs/README.md) · 换色实测视频：[`recolor_proof/`](results/exp02_recolor_20pairs/recolor_proof/)
+* 详细报告：[`exp01`](results/exp01_baseline_60eps/README.md) · [`exp02`](results/exp02_recolor_20pairs/README.md) · **[`exp03`（真机推荐）](results/exp03_delta_spatial_aug20/README.md)** · 换色实测视频：[`recolor_proof/`](results/exp02_recolor_20pairs/recolor_proof/)
 
-![Exp 02 Training Curves](results/exp02_recolor_20pairs/training_curves.png)
-![Exp 02 Validation Assessment](results/exp02_recolor_20pairs/validation_assessment.png)
+![Exp 03 Visual Sensitivity Gate](results/exp03_delta_spatial_aug20/visual_sensitivity_gate.png)
+![Exp 03 Validation Assessment](results/exp03_delta_spatial_aug20/validation_assessment.png)

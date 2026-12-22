@@ -23,10 +23,10 @@ def get_backbone_unfreeze_epoch(config):
 
 
 def set_backbone_frozen(model, frozen):
-    backbone = model.online_encoder.backbone
-    for parameter in backbone.parameters():
-        parameter.requires_grad = not frozen
-    backbone.eval() if frozen else backbone.train()
+    for backbone in model.iter_vision_backbones():
+        for parameter in backbone.parameters():
+            parameter.requires_grad = not frozen
+        backbone.eval() if frozen else backbone.train()
 
 
 def main():

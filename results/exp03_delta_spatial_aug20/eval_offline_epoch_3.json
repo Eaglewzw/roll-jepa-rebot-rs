@@ -1,0 +1,83 @@
+{
+  "checkpoint": "experiments/exp03_delta_spatial_aug20/checkpoint_epoch_3.pt",
+  "config": "experiments/exp03_delta_spatial_aug20/config_roll_jepa.yaml",
+  "epoch": 3,
+  "global_step": 36381,
+  "val_episodes": 11,
+  "val_frames": 6078,
+  "val_tasks": 11,
+  "action_execution_horizon": 8,
+  "action_chunk_size": 16,
+  "val_total_loss": 0.12260053808242818,
+  "val_current_action_loss": 0.060972352481228655,
+  "val_next_action_loss": 0.06137001925025794,
+  "val_future_feature_loss": 0.0002581669548317058,
+  "step0_arm_mae_deg": 1.879309811059894,
+  "chunk_arm_mae_deg": 2.4769795919663418,
+  "full16_arm_mae_deg": 3.1789626639204283,
+  "step0_gripper_mae_deg": 3.4165424182571953,
+  "chunk_gripper_mae_deg": 5.5149941768513955,
+  "full16_gripper_mae_deg": 9.189828386243486,
+  "per_joint_step0_mae_deg": {
+    "shoulder_pan": 1.8158638815439356,
+    "shoulder_lift": 1.3670091544173464,
+    "elbow_flex": 1.7567758062004297,
+    "wrist_flex": 2.77236762052226,
+    "wrist_yaw": 1.8615161855939522,
+    "wrist_roll": 1.702326218081441,
+    "gripper": 3.4165424182571953
+  },
+  "per_joint_chunk_mae_deg": {
+    "shoulder_pan": 2.356556536395973,
+    "shoulder_lift": 2.008574433079783,
+    "elbow_flex": 2.3744593771050106,
+    "wrist_flex": 3.419127895557244,
+    "wrist_yaw": 2.2538815832736914,
+    "wrist_roll": 2.4492777263863506,
+    "gripper": 5.5149941768513955
+  },
+  "per_joint_full16_mae_deg": {
+    "shoulder_pan": 2.885979133549351,
+    "shoulder_lift": 2.8166934621985322,
+    "elbow_flex": 3.122667541932585,
+    "wrist_flex": 4.0868194318820015,
+    "wrist_yaw": 2.828093139662278,
+    "wrist_roll": 3.33352327429782,
+    "gripper": 9.189828386243486
+  },
+  "visual_sensitivity": {
+    "primary_subset": "pre_grasp",
+    "pre_grasp_frames": 1280,
+    "total_val_frames": 6078,
+    "pre_grasp_ratio": 0.21059559065482067,
+    "pre_grasp_gripper_threshold_deg": 10.0,
+    "proprio_perturb_deg": 3.0,
+    "wrist_blackout_gripper_delta_deg": 45.10736608505249,
+    "wrist_blackout_arm_delta_deg": 8.63098210990429,
+    "main_blackout_gripper_delta_deg": 0.7532897943630814,
+    "main_blackout_arm_delta_deg": 0.5135712725110352,
+    "proprio_plus3_arm_signed_drift_deg": 1.2098475316539408,
+    "proprio_plus3_arm_abs_drift_deg": 1.3057974552735687,
+    "proprio_plus3_shortcut_ratio": 0.4032825105513136,
+    "pre_grasp": {
+      "frames": 1280,
+      "wrist_blackout_gripper_delta_deg": 45.10736608505249,
+      "wrist_blackout_arm_delta_deg": 8.63098210990429,
+      "main_blackout_gripper_delta_deg": 0.7532897943630814,
+      "main_blackout_arm_delta_deg": 0.5135712725110352,
+      "proprio_plus3_arm_signed_drift_deg": 1.2098475316539408,
+      "proprio_plus3_arm_abs_drift_deg": 1.3057974552735687,
+      "proprio_plus3_shortcut_ratio": 0.4032825105513136
+    },
+    "all_val": {
+      "frames": 6078,
+      "wrist_blackout_gripper_delta_deg": 49.53274380753141,
+      "wrist_blackout_arm_delta_deg": 8.618246406146515,
+      "main_blackout_gripper_delta_deg": 0.520814179683306,
+      "main_blackout_arm_delta_deg": 0.5597681758794398,
+      "proprio_plus3_arm_signed_drift_deg": 1.2405079512300452,
+      "proprio_plus3_arm_abs_drift_deg": 1.3276648977377408,
+      "proprio_plus3_shortcut_ratio": 0.41350265041001505
+    }
+  }
+}

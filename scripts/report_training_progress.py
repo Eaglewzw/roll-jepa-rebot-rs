@@ -19,6 +19,14 @@ from matplotlib.ticker import ScalarFormatter  # noqa: E402
 
 DEFAULT_GRIPPER_RANGE_DEG = 310.12
 
+EXP02_VS_BASELINE = {
+    "wrist_blackout_gripper_delta_deg": 3.5,
+    "wrist_blackout_arm_delta_deg": 1.5,
+    "proprio_plus3_arm_signed_drift_deg": 2.91,
+    "proprio_plus3_arm_abs_drift_deg": 2.91,
+    "proprio_plus3_shortcut_ratio": 0.97,
+}
+
 DEFAULT_JOINT_NAMES = [
     "shoulder_pan",
     "shoulder_lift",
@@ -312,6 +320,10 @@ def parse_eval_dir(eval_dir: Optional[Path]) -> List[Dict[str, Any]]:
         if overall_mae is None and per_joint_mae:
             overall_mae = sum(per_joint_mae.values()) / len(per_joint_mae)
 
+        visual_sensitivity = payload.get("visual_sensitivity")
+        if not isinstance(visual_sensitivity, dict):
+            visual_sensitivity = None
+
         records.append(
             {
                 "epoch": epoch,
@@ -330,6 +342,7 @@ def parse_eval_dir(eval_dir: Optional[Path]) -> List[Dict[str, Any]]:
                 "per_joint_mae": per_joint_mae,
                 "per_joint_step0_mae": per_joint_step0,
                 "per_joint_full16_mae": per_joint_full16,
+                "visual_sensitivity": visual_sensitivity,
                 "unit": payload.get("unit", "deg"),
                 "num_samples": payload.get("val_frames")
                 or payload.get("num_samples")
@@ -649,11 +662,221 @@ def plot_validation_assessment(
     plt.close(fig)
 
 
+def _evaluate_visual_gate(
+    vs: Optional[Dict[str, Any]],
+    wrist_gripper_min: float,
+    wrist_arm_min: float,
+    proprio_abs_drift_max: float,
+) -> Dict[str, Any]:
+    """Evaluate Gate 2 (Visual Sensitivity Gate) for a single checkpoint."""
+    if not isinstance(vs, dict):
+        return {
+            "available": False,
+            "passed": False,
+            "wrist_gripper_ok": False,
+            "wrist_arm_ok": False,
+            "proprio_drift_ok": False,
+        }
+    wg = _safe_float(vs.get("wrist_blackout_gripper_delta_deg"))
+    wa = _safe_float(vs.get("wrist_blackout_arm_delta_deg"))
+    mg = _safe_float(vs.get("main_blackout_gripper_delta_deg"))
+    ma = _safe_float(vs.get("main_blackout_arm_delta_deg"))
+    ps = _safe_float(vs.get("proprio_plus3_arm_signed_drift_deg"))
+    pa = _safe_float(vs.get("proprio_plus3_arm_abs_drift_deg"))
+    sr = _safe_float(vs.get("proprio_plus3_shortcut_ratio"))
+
+    wg_ok = _is_finite(wg) and float(wg) >= wrist_gripper_min
+    wa_ok = _is_finite(wa) and float(wa) >= wrist_arm_min
+    pa_ok = _is_finite(pa) and float(pa) <= proprio_abs_drift_max
+    return {
+        "available": True,
+        "passed": bool(wg_ok and wa_ok and pa_ok),
+        "primary_subset": vs.get("primary_subset", "pre_grasp"),
+        "pre_grasp_frames": vs.get("pre_grasp_frames"),
+        "total_val_frames": vs.get("total_val_frames"),
+        "wrist_blackout_gripper_delta_deg": wg,
+        "wrist_blackout_arm_delta_deg": wa,
+        "main_blackout_gripper_delta_deg": mg,
+        "main_blackout_arm_delta_deg": ma,
+        "proprio_plus3_arm_signed_drift_deg": ps,
+        "proprio_plus3_arm_abs_drift_deg": pa,
+        "proprio_plus3_shortcut_ratio": sr,
+        "wrist_gripper_ok": wg_ok,
+        "wrist_arm_ok": wa_ok,
+        "proprio_drift_ok": pa_ok,
+    }
+
+
+def plot_visual_sensitivity_gate(
+    eval_records: List[Dict[str, Any]],
+    output_path: Path,
+    wrist_gripper_min: float = 15.0,
+    wrist_arm_min: float = 4.0,
+    proprio_abs_drift_max: float = 1.5,
+    best_epoch: Optional[int] = None,
+) -> bool:
+    """Generate visual_sensitivity_gate.png when visual_sensitivity metrics exist."""
+    vs_records = [r for r in eval_records if isinstance(r.get("visual_sensitivity"), dict)]
+    if not vs_records:
+        return False
+
+    fig, axes = plt.subplots(1, 3, figsize=(16.5, 5.4), dpi=150)
+    fig.suptitle(
+        "Roll-JEPA Exp 03 Visual Sensitivity & Proprio Anti-Shortcut Gate",
+        fontsize=14,
+        fontweight="bold",
+        y=0.98,
+    )
+
+    epochs = [r["epoch"] for r in vs_records]
+    wg_vals = [_safe_float(r["visual_sensitivity"].get("wrist_blackout_gripper_delta_deg")) for r in vs_records]
+    wa_vals = [_safe_float(r["visual_sensitivity"].get("wrist_blackout_arm_delta_deg")) for r in vs_records]
+    mg_vals = [_safe_float(r["visual_sensitivity"].get("main_blackout_gripper_delta_deg")) for r in vs_records]
+    ma_vals = [_safe_float(r["visual_sensitivity"].get("main_blackout_arm_delta_deg")) for r in vs_records]
+    pa_vals = [_safe_float(r["visual_sensitivity"].get("proprio_plus3_arm_abs_drift_deg")) for r in vs_records]
+    ps_vals = [_safe_float(r["visual_sensitivity"].get("proprio_plus3_arm_signed_drift_deg")) for r in vs_records]
+
+    # Panel 1: Blackout Sensitivity Trend
+    ax = axes[0]
+    for vals, label, color, marker, ls in [
+        (wg_vals, "Wrist Blackout Gripper Δ", "#ff7f00", "s", "-"),
+        (wa_vals, "Wrist Blackout Arm Δ", "#1f78b4", "o", "-"),
+        (mg_vals, "Main Blackout Gripper Δ", "#fdbf6f", "^", ":"),
+        (ma_vals, "Main Blackout Arm Δ", "#a6cee3", "d", ":"),
+    ]:
+        pts = [(e, v) for e, v in zip(epochs, vals) if _is_finite(v)]
+        if pts:
+            ex, ey = zip(*pts)
+            ax.plot(list(ex), list(ey), marker=marker, linestyle=ls, linewidth=2.0, color=color, label=label)
+
+    ax.axhline(wrist_gripper_min, color="#d95f02", linestyle="--", linewidth=1.3, label=f"Gate: Wrist Gripper >= {wrist_gripper_min:.1f}°")
+    ax.axhline(wrist_arm_min, color="#e31a1c", linestyle="--", linewidth=1.3, label=f"Gate: Wrist Arm >= {wrist_arm_min:.1f}°")
+    ax.axhline(EXP02_VS_BASELINE["wrist_blackout_gripper_delta_deg"], color="#777777", linestyle=":", linewidth=1.1, label=f"Exp02 Wrist Grip ({EXP02_VS_BASELINE['wrist_blackout_gripper_delta_deg']:.1f}°)")
+    ax.axhline(EXP02_VS_BASELINE["wrist_blackout_arm_delta_deg"], color="#aaaaaa", linestyle=":", linewidth=1.1, label=f"Exp02 Wrist Arm ({EXP02_VS_BASELINE['wrist_blackout_arm_delta_deg']:.1f}°)")
+    ax.set_title("Camera Blackout Sensitivity (Exec-8)", fontsize=11, fontweight="bold")
+    ax.set_xlabel("Epoch")
+    ax.set_ylabel("Action Delta (deg)")
+    ax.set_xticks(epochs)
+    ax.set_ylim(bottom=0.0)
+    ax.grid(True, linestyle="--", alpha=0.35)
+    ax.legend(loc="best", fontsize=7.5)
+
+    # Panel 2: Proprio +3.0 deg Perturbation Drift
+    ax = axes[1]
+    pts_abs = [(e, v) for e, v in zip(epochs, pa_vals) if _is_finite(v)]
+    pts_sgn = [(e, v) for e, v in zip(epochs, ps_vals) if _is_finite(v)]
+    if pts_abs:
+        ex, ey = zip(*pts_abs)
+        ax.plot(list(ex), list(ey), marker="o", linewidth=2.3, color="#6a3d9a", label="Proprio +3° Arm Abs Drift")
+        for x_pt, y_pt in pts_abs:
+            ax.annotate(f"{y_pt:.2f}°", (x_pt, y_pt), textcoords="offset points", xytext=(0, 7), ha="center", fontsize=8, color="#6a3d9a")
+    if pts_sgn:
+        ex, ey = zip(*pts_sgn)
+        ax.plot(list(ex), list(ey), marker="x", linewidth=1.7, linestyle="--", color="#33a02c", label="Proprio +3° Arm Signed Drift")
+
+    ax.axhline(proprio_abs_drift_max, color="#e31a1c", linestyle="--", linewidth=1.4, label=f"Gate: Abs Drift <= {proprio_abs_drift_max:.1f}° (50%)")
+    ax.axhline(EXP02_VS_BASELINE["proprio_plus3_arm_signed_drift_deg"], color="#555555", linestyle=":", linewidth=1.4, label=f"Exp02 Baseline (+{EXP02_VS_BASELINE['proprio_plus3_arm_signed_drift_deg']:.2f}° / 97%)")
+    ax.set_title("Proprio +3.0° Perturbation Drift", fontsize=11, fontweight="bold")
+    ax.set_xlabel("Epoch")
+    ax.set_ylabel("Arm Drift (deg)")
+    ax.set_xticks(epochs)
+    ax.set_ylim(bottom=0.0, top=max(3.5, max([v for v in pa_vals if _is_finite(v)] or [3.2]) * 1.15))
+    ax.grid(True, linestyle="--", alpha=0.35)
+
+    ax2 = ax.twinx()
+    ymin, ymax = ax.get_ylim()
+    ax2.set_ylim(ymin / 3.0 * 100.0, ymax / 3.0 * 100.0)
+    ax2.set_ylabel("Shortcut Ratio (% of +3°)", color="#555555", fontsize=9)
+    ax.legend(loc="best", fontsize=7.8)
+
+    # Panel 3: Best Epoch vs Exp02 Baseline vs Gate Target
+    ax = axes[2]
+    target_rec = next((r for r in vs_records if r["epoch"] == best_epoch), vs_records[-1])
+    vs = target_rec["visual_sensitivity"]
+    gate_eval = _evaluate_visual_gate(vs, wrist_gripper_min, wrist_arm_min, proprio_abs_drift_max)
+
+    labels = ["Wrist\nGripper Δ\n(>=15°)", "Wrist\nArm Δ\n(>=4°)", "Main\nGripper Δ", "Main\nArm Δ", "Proprio +3°\nAbs Drift\n(<=1.5°)"]
+    cur_vals = [
+        _safe_float(vs.get("wrist_blackout_gripper_delta_deg")) or 0.0,
+        _safe_float(vs.get("wrist_blackout_arm_delta_deg")) or 0.0,
+        _safe_float(vs.get("main_blackout_gripper_delta_deg")) or 0.0,
+        _safe_float(vs.get("main_blackout_arm_delta_deg")) or 0.0,
+        _safe_float(vs.get("proprio_plus3_arm_abs_drift_deg")) or 0.0,
+    ]
+    exp02_vals = [
+        EXP02_VS_BASELINE["wrist_blackout_gripper_delta_deg"],
+        EXP02_VS_BASELINE["wrist_blackout_arm_delta_deg"],
+        0.0,
+        0.0,
+        EXP02_VS_BASELINE["proprio_plus3_arm_abs_drift_deg"],
+    ]
+    pass_flags = [
+        gate_eval["wrist_gripper_ok"],
+        gate_eval["wrist_arm_ok"],
+        None,
+        None,
+        gate_eval["proprio_drift_ok"],
+    ]
+
+    x_pos = list(range(len(labels)))
+    w = 0.36
+    bars_b = ax.bar(
+        [x - w / 2 for x in x_pos],
+        exp02_vals,
+        width=w,
+        color="#bdbdbd",
+        edgecolor="#444444",
+        linewidth=0.6,
+        label="Exp 02 Baseline",
+    )
+    bar_colors = []
+    for pf in pass_flags:
+        if pf is True:
+            bar_colors.append("#33a02c")
+        elif pf is False:
+            bar_colors.append("#e31a1c")
+        else:
+            bar_colors.append("#2b8cbe")
+    bars_c = ax.bar(
+        [x + w / 2 for x in x_pos],
+        cur_vals,
+        width=w,
+        color=bar_colors,
+        edgecolor="#222222",
+        linewidth=0.7,
+        label=f"Ep {target_rec['epoch']} (Green=PASS, Red=FAIL)",
+    )
+    max_v = max(max(cur_vals), max(exp02_vals), wrist_gripper_min) * 1.18
+    for bar, val in zip(bars_b, exp02_vals):
+        if val > 0:
+            ax.text(bar.get_x() + bar.get_width() / 2.0, val + max_v * 0.015, f"{val:.2f}°", ha="center", va="bottom", fontsize=7.5, color="#555555")
+    for bar, val, pf in zip(bars_c, cur_vals, pass_flags):
+        tag = "✓" if pf is True else ("✗" if pf is False else "")
+        ax.text(bar.get_x() + bar.get_width() / 2.0, val + max_v * 0.015, f"{val:.2f}°{tag}", ha="center", va="bottom", fontsize=7.8, fontweight="bold")
+
+    ax.set_xticks(x_pos)
+    ax.set_xticklabels(labels, fontsize=8.5)
+    ax.set_ylim(0.0, max_v)
+    ax.set_ylabel("Degrees (°)")
+    gate_badge = "PASS" if gate_eval["passed"] else "FAIL"
+    ax.set_title(f"Ep {target_rec['epoch']} Visual Gate Summary [{gate_badge}]", fontsize=11, fontweight="bold")
+    ax.grid(True, axis="y", linestyle="--", alpha=0.35)
+    ax.legend(loc="upper right", fontsize=7.8)
+
+    plt.tight_layout(rect=[0, 0, 1, 0.93])
+    fig.savefig(output_path, dpi=150)
+    plt.close(fig)
+    return True
+
+
 def assess_training(
     log_data: Dict[str, Any],
     eval_records: List[Dict[str, Any]],
     arm_threshold: float,
     gripper_threshold: float,
+    wrist_gripper_min: float = 15.0,
+    wrist_arm_min: float = 4.0,
+    proprio_abs_drift_max: float = 1.5,
 ) -> Dict[str, Any]:
     """Perform engineering feasibility assessment and produce actionable diagnostics."""
     steps = log_data["steps"]
@@ -709,23 +932,60 @@ def assess_training(
         "loss_still_decreasing": loss_still_decreasing,
     }
 
-    # Validation summary
+    # Validation summary & Dual-Gate selection (Exp 03 compatible)
+    dual_gate_enabled = any(isinstance(r.get("visual_sensitivity"), dict) for r in eval_records)
     best_eval = None
     overfitting_detected = False
     if eval_records:
         valid_evals = [r for r in eval_records if _is_finite(r.get("arm_mae"))]
         if valid_evals:
-            best_eval = min(valid_evals, key=lambda r: float(r["arm_mae"]))
+            if dual_gate_enabled:
+                both_pass = []
+                gate2_pass = []
+                for r in valid_evals:
+                    g1_arm = float(r["arm_mae"]) < arm_threshold
+                    g1_grip = (r.get("gripper_mae") is None) or (float(r["gripper_mae"]) < gripper_threshold)
+                    g2 = _evaluate_visual_gate(
+                        r.get("visual_sensitivity"),
+                        wrist_gripper_min=wrist_gripper_min,
+                        wrist_arm_min=wrist_arm_min,
+                        proprio_abs_drift_max=proprio_abs_drift_max,
+                    )
+                    if g1_arm and g1_grip and g2["passed"]:
+                        both_pass.append(r)
+                    if g2["passed"]:
+                        gate2_pass.append(r)
+                if both_pass:
+                    best_eval = min(both_pass, key=lambda r: float(r["arm_mae"]))
+                elif gate2_pass:
+                    best_eval = min(gate2_pass, key=lambda r: float(r["arm_mae"]))
+                else:
+                    best_eval = min(valid_evals, key=lambda r: float(r["arm_mae"]))
+            else:
+                best_eval = min(valid_evals, key=lambda r: float(r["arm_mae"]))
+
             if len(valid_evals) >= 3:
                 latest = valid_evals[-1]
+                best_mae_overall = min(valid_evals, key=lambda r: float(r["arm_mae"]))
                 if (
-                    latest["epoch"] > best_eval["epoch"]
-                    and latest["arm_mae"] > best_eval["arm_mae"] * 1.15
-                    and (latest["arm_mae"] - best_eval["arm_mae"]) > 0.3
+                    latest["epoch"] > best_mae_overall["epoch"]
+                    and latest["arm_mae"] > best_mae_overall["arm_mae"] * 1.15
+                    and (latest["arm_mae"] - best_mae_overall["arm_mae"]) > 0.3
                 ):
                     overfitting_detected = True
         else:
             best_eval = eval_records[-1]
+
+    best_visual_gate = (
+        _evaluate_visual_gate(
+            best_eval.get("visual_sensitivity") if best_eval else None,
+            wrist_gripper_min=wrist_gripper_min,
+            wrist_arm_min=wrist_arm_min,
+            proprio_abs_drift_max=proprio_abs_drift_max,
+        )
+        if dual_gate_enabled
+        else None
+    )
 
     best_grip_pct = (
         round(float(best_eval["gripper_mae"]) / DEFAULT_GRIPPER_RANGE_DEG * 100.0, 2)
@@ -815,10 +1075,10 @@ def assess_training(
             if j != "gripper" and v > arm_threshold
         ]
 
-        if arm_ok and grip_ok:
+        if arm_ok and grip_ok and (not dual_gate_enabled or (best_visual_gate and best_visual_gate["passed"])):
             feasible = True
             status = "FEASIBLE"
-            quality_tag = "优秀 (<2.5°)" if best_arm <= 2.5 else "工程可用 (<=3.0°)"
+            quality_tag = "优秀 (<2.5°)" if best_arm < 2.5 else "工程可用 (<=3.0°)"
             diagnostics.append(
                 f"最佳 checkpoint 为 epoch {best_eval['epoch']}，6 臂关节平均 MAE = {best_arm:.2f}°（{quality_tag}），达到预设阈值 <= {arm_threshold:.1f}°。"
             )
@@ -827,9 +1087,17 @@ def assess_training(
                 diagnostics.append(
                     f"夹爪 Exec-8 MAE = {best_grip:.2f}°{grip_pct_str}（阈值 <= {gripper_threshold:.1f}°），处于合理范围。"
                 )
+            if dual_gate_enabled and best_visual_gate:
+                sr = best_visual_gate.get("proprio_plus3_shortcut_ratio")
+                sr_pct = f"{sr * 100.0:.1f}%" if _is_finite(sr) else "N/A"
+                diagnostics.append(
+                    f"Exp 03 视觉敏感度门禁（Gate 2）全部通过：涂黑 wrist 夹爪变化 = {best_visual_gate['wrist_blackout_gripper_delta_deg']:.2f}° (>= {wrist_gripper_min:.1f}°)，"
+                    f"臂关节变化 = {best_visual_gate['wrist_blackout_arm_delta_deg']:.2f}° (>= {wrist_arm_min:.1f}°)，"
+                    f"Proprio +3° 绝对漂移 = {best_visual_gate['proprio_plus3_arm_abs_drift_deg']:.2f}° (<= {proprio_abs_drift_max:.1f}°, 抄近路率 {sr_pct})。"
+                )
             if overfitting_detected:
                 diagnostics.append(
-                    f"注意：后续 epoch 验证误差较 epoch {best_eval['epoch']} 出现回升，存在轻度过拟合趋势。"
+                    f"注意：后续 epoch 验证误差较历史最佳出现回升，存在轻度过拟合趋势。"
                 )
                 recommendations.append(
                     f"建议直接选用 epoch {best_eval['epoch']} 权重部署/推理，或后续微调时启用早停并略微调大 dropout。"
@@ -838,6 +1106,40 @@ def assess_training(
                 recommendations.append(
                     f"模型已满足工程可用标准，可使用 epoch {best_eval['epoch']} 的 checkpoint 进行真机/仿真闭环测试。"
                 )
+        elif dual_gate_enabled and best_visual_gate and not best_visual_gate["passed"]:
+            feasible = False
+            status = "VISUAL_SHORTCUT_DETECTED" if (arm_ok and grip_ok) else "DUAL_GATE_FAILED"
+            failed_items = []
+            if not best_visual_gate["wrist_gripper_ok"]:
+                failed_items.append(
+                    f"wrist涂黑夹爪变化={best_visual_gate.get('wrist_blackout_gripper_delta_deg')}° (< {wrist_gripper_min:.1f}°)"
+                )
+            if not best_visual_gate["wrist_arm_ok"]:
+                failed_items.append(
+                    f"wrist涂黑臂变化={best_visual_gate.get('wrist_blackout_arm_delta_deg')}° (< {wrist_arm_min:.1f}°)"
+                )
+            if not best_visual_gate["proprio_drift_ok"]:
+                sr = best_visual_gate.get("proprio_plus3_shortcut_ratio")
+                sr_pct = f"{sr * 100.0:.1f}%" if _is_finite(sr) else "N/A"
+                failed_items.append(
+                    f"Proprio+3°绝对漂移={best_visual_gate.get('proprio_plus3_arm_abs_drift_deg')}° (> {proprio_abs_drift_max:.1f}°, 抄近路率 {sr_pct})"
+                )
+            diagnostics.append(
+                f"Exp 03 门禁 2（视觉敏感度门禁）未通过（epoch {best_eval['epoch']}）：{'; '.join(failed_items)}。"
+            )
+            if not (arm_ok and grip_ok):
+                diagnostics.append(
+                    f"同时门禁 1（离线精度）未达标：臂 MAE = {best_arm:.2f}° (目标 < {arm_threshold:.1f}°)"
+                    + (f"，夹爪 MAE = {best_grip:.2f}° (目标 < {gripper_threshold:.1f}°)" if best_grip is not None else "")
+                    + "。"
+                )
+            else:
+                diagnostics.append(
+                    f"虽然门禁 1（离线精度）达标（臂 MAE = {best_arm:.2f}°），但模型仍过度依赖 proprio 抄近路或忽视 wrist 相机，禁止上线真机！"
+                )
+            recommendations.append(
+                "建议加大 proprio 噪声/dropout、检查相对 delta 动作编码或 wrist 特征加权与辅助任务，重新训练并通过视觉敏感度门禁后再部署。"
+            )
         else:
             feasible = False
             if overfitting_detected:
@@ -874,10 +1176,11 @@ def assess_training(
                         "建议检查学习率调度（lr_min / warmup）、确认视觉骨干是否已解冻微调，或调整 action_loss 与 future_feature_loss 权重比例后继续训练。"
                     )
 
-    return {
+    report = {
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
         "feasible": feasible,
         "status": status,
+        "dual_gate_enabled": dual_gate_enabled,
         "thresholds": {
             "arm_mae_deg": arm_threshold,
             "gripper_mae_deg": gripper_threshold,
@@ -891,6 +1194,19 @@ def assess_training(
         "diagnostics": diagnostics,
         "recommendations": recommendations,
     }
+    if dual_gate_enabled:
+        report["thresholds"].update(
+            {
+                "wrist_blackout_gripper_min_deg": wrist_gripper_min,
+                "wrist_blackout_arm_min_deg": wrist_arm_min,
+                "proprio_plus3_arm_abs_drift_max_deg": proprio_abs_drift_max,
+            }
+        )
+        report["visual_sensitivity_gate"] = {
+            "exp02_baseline": EXP02_VS_BASELINE,
+            "best_epoch_result": best_visual_gate,
+        }
+    return report
 
 
 def main() -> None:
@@ -918,14 +1234,32 @@ def main() -> None:
     parser.add_argument(
         "--arm_mae_threshold",
         type=float,
-        default=3.0,
-        help="Engineering feasibility threshold for 6-joint arm mean MAE in degrees (default: 3.0)",
+        default=None,
+        help="6-joint arm mean MAE threshold in degrees (default: 2.5 if dual-gate visual_sensitivity present, else 3.0)",
     )
     parser.add_argument(
         "--gripper_mae_threshold",
         type=float,
-        default=5.0,
-        help="Engineering feasibility threshold for gripper MAE (default: 5.0)",
+        default=None,
+        help="Gripper MAE threshold in degrees (default: 5.0)",
+    )
+    parser.add_argument(
+        "--wrist_blackout_gripper_min",
+        type=float,
+        default=15.0,
+        help="Exp 03 Gate 2 min gripper delta (deg) under wrist blackout (default: 15.0)",
+    )
+    parser.add_argument(
+        "--wrist_blackout_arm_min",
+        type=float,
+        default=4.0,
+        help="Exp 03 Gate 2 min 6-joint arm delta (deg) under wrist blackout (default: 4.0)",
+    )
+    parser.add_argument(
+        "--proprio_plus3_abs_drift_max",
+        type=float,
+        default=1.5,
+        help="Exp 03 Gate 2 max 6-joint arm abs drift (deg) under proprio +3.0 deg perturbation (default: 1.5)",
     )
     args = parser.parse_args()
 
@@ -937,24 +1271,49 @@ def main() -> None:
     log_data = parse_train_log(train_log_path)
     eval_records = parse_eval_dir(eval_dir_path)
 
+    has_vs = any(isinstance(r.get("visual_sensitivity"), dict) for r in eval_records)
+    arm_threshold = (
+        args.arm_mae_threshold
+        if args.arm_mae_threshold is not None
+        else (2.5 if has_vs else 3.0)
+    )
+    gripper_threshold = (
+        args.gripper_mae_threshold
+        if args.gripper_mae_threshold is not None
+        else 5.0
+    )
+
     training_curve_png = output_dir_path / "training_curves.png"
     validation_png = output_dir_path / "validation_assessment.png"
+    visual_gate_png = output_dir_path / "visual_sensitivity_gate.png"
     assessment_json_path = output_dir_path / "assessment.json"
+
+    assessment = assess_training(
+        log_data,
+        eval_records,
+        arm_threshold=arm_threshold,
+        gripper_threshold=gripper_threshold,
+        wrist_gripper_min=args.wrist_blackout_gripper_min,
+        wrist_arm_min=args.wrist_blackout_arm_min,
+        proprio_abs_drift_max=args.proprio_plus3_abs_drift_max,
+    )
 
     plot_training_curves(log_data, training_curve_png)
     plot_validation_assessment(
         eval_records,
         validation_png,
-        arm_threshold=args.arm_mae_threshold,
-        gripper_threshold=args.gripper_mae_threshold,
+        arm_threshold=arm_threshold,
+        gripper_threshold=gripper_threshold,
+    )
+    vs_plotted = plot_visual_sensitivity_gate(
+        eval_records,
+        visual_gate_png,
+        wrist_gripper_min=args.wrist_blackout_gripper_min,
+        wrist_arm_min=args.wrist_blackout_arm_min,
+        proprio_abs_drift_max=args.proprio_plus3_abs_drift_max,
+        best_epoch=assessment["validation_summary"]["best_epoch"],
     )
 
-    assessment = assess_training(
-        log_data,
-        eval_records,
-        arm_threshold=args.arm_mae_threshold,
-        gripper_threshold=args.gripper_mae_threshold,
-    )
     assessment["inputs"] = {
         "train_log": str(train_log_path),
         "eval_dir": str(eval_dir_path),
@@ -964,15 +1323,20 @@ def main() -> None:
         "validation_assessment_png": str(validation_png),
         "assessment_json": str(assessment_json_path),
     }
+    if vs_plotted:
+        assessment["outputs"]["visual_sensitivity_gate_png"] = str(visual_gate_png)
 
     with assessment_json_path.open("w", encoding="utf-8") as f:
         json.dump(assessment, f, indent=2, ensure_ascii=False)
 
     print(f"[Report] Saved training curves: {training_curve_png}")
     print(f"[Report] Saved validation assessment: {validation_png}")
+    if vs_plotted:
+        print(f"[Report] Saved visual sensitivity gate chart: {visual_gate_png}")
     print(f"[Report] Saved feasibility report: {assessment_json_path}")
     print(
         f"[Assessment] feasible={assessment['feasible']} status={assessment['status']} "
+        f"dual_gate={assessment['dual_gate_enabled']} "
         f"best_epoch={assessment['validation_summary']['best_epoch']} "
         f"best_arm_mae={assessment['validation_summary']['best_arm_mae_deg']}"
     )
