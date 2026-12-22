@@ -1,8 +1,8 @@
 # =============================================================================
 # Seeed Studio ReBot B601 RS Real-Robot Inference Deployment Configuration
 # =============================================================================
-# Strictly aligned with data/rebot_b601_rs_single_arm_block_stacking/meta/recordings/episode_000000.json
-# Standalone deployment config (decoupled from training scripts).
+# Aligned with Seeed Studio B601-RS URDF + Follower limits + MIT hardware specs.
+# Standalone single-process deployment config (no training dataset required).
 
 robot:
   robot_family: RS
@@ -26,7 +26,7 @@ robot:
     - wrist_roll
     - gripper
 
-  # MIT controller gains & torque limits (aligned with episode_000000.json)
+  # MIT controller gains & torque limits (aligned with B601-RS right arm)
   mit_kp: [50.0, 50.0, 50.0, 30.0, 50.0, 50.0]
   mit_kd: [3.0, 5.0, 5.0, 3.0, 4.0, 4.0]
   mit_torque_limit_nm: [12.0, 12.0, 12.0, 3.0, 3.0, 3.0]
@@ -36,46 +36,88 @@ robot:
   gripper_mit_kp: 5.0
   gripper_mit_kd: 0.3
 
-  # Initial pose (6 arm joints in radians, matching teleoperation_config.initial_q)
+  # Calibration & startup staging (home -> initial_q -> 2s settle -> policy; Ctrl+C -> home -> disable)
+  require_calibration: true
+  calibration_dir: null
+  home_before_initial: true
   initial_q_rad: [0.0, 0.8, 0.8, 0.0, 0.0, 0.0]
+  open_gripper_at_initial: true
   move_to_initial: true
+  auto_start_countdown_s: 5.0
+  post_initial_wait_s: 2.0
   initial_move_tolerance_deg: 3.0
   initial_move_timeout: 30.0
+  initial_stall_timeout_s: 5.0
   return_to_zero_on_exit: true
   exit_zero_speed_rad_s: 0.5
   exit_zero_acceleration_rad_s2: 1.0
-  exit_zero_tolerance_deg: 2.0
+  exit_zero_tolerance_deg: 3.0
+  zero_feedback_tolerance_deg: 3.0
+  zero_stall_timeout_s: 10.0
   disable_torque_on_disconnect: true
 
 safety:
-  # Per-step delta limits (degrees per 25Hz control tick)
+  # Per-step tracking / delta limits (degrees)
+  # Shaping window (2.7 / 10.8 deg) stays strictly inside driver hard limit (3.0 / 12.0 deg).
   max_relative_target_deg: 3.0
   wrist_relative_target_deg: 3.0
   gripper_relative_target_deg: 12.0
+  shaping_relative_target_deg: 2.7
+  gripper_shaping_relative_target_deg: 10.8
+
+  # Velocity & acceleration shaping limits (aligned with RS VR/MIT profile)
+  arm_velocity_limit_rad_s: 1.0
+  arm_acceleration_limit_rad_s2: 2.0
+  gripper_velocity_limit_deg_s: 300.0
+  gripper_acceleration_limit_deg_s2: 1200.0
 
   # Continuous gripper range (degrees); NEVER binarize gripper output
-  gripper_open_deg: 310.12
+  gripper_open_deg: 320.0
   gripper_closed_deg: 0.0
+  clip_finite_gripper_policy: true
 
-  # Conservative software joint limits in degrees: [min, max] per joint
-  # Order: shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_yaw, wrist_roll, gripper
+  # Hardware joint limits in degrees: FOLLOWER intersected with RS URDF
+  # Inference mode applies `joint_limit_margin_deg` (2.0 deg) inward on J1-J6.
   joint_limits_deg:
-    shoulder_pan: [-160.0, 160.0]
-    shoulder_lift: [-10.0, 175.0]
-    elbow_flex: [-10.0, 175.0]
-    wrist_flex: [-120.0, 120.0]
-    wrist_yaw: [-120.0, 120.0]
-    wrist_roll: [-180.0, 180.0]
-    gripper: [0.0, 310.12]
+    shoulder_pan: [-145.0, 145.0]
+    shoulder_lift: [0.0, 170.0]
+    elbow_flex: [0.0, 179.91]
+    wrist_flex: [-80.0, 89.95]
+    wrist_yaw: [-90.0, 89.95]
+    wrist_roll: [-130.0, 130.0]
+    gripper: [0.0, 320.0]
 
   joint_limit_margin_deg: 2.0
+
+  # Base-frame TCP workspace envelope (meters, from RS training bounds) via URDF FK
+  enable_tcp_workspace_check: true
+  tcp_workspace_m:
+    x: [0.015, 0.580]
+    y: [-0.365, 0.535]
+    z: [0.025, 0.460]
+  max_tcp_step_m: 0.045
+
+  # Optional trial excursion caps (null = disabled for full task; enabled via --trial)
+  trial_max_arm_excursion_deg: null
+  trial_max_tcp_excursion_m: null
+  trial_defaults:
+    arm_excursion_deg: 5.0
+    tcp_excursion_m: 0.03
+    max_tcp_step_m: 0.005
+
+  # Hardware telemetry & timing watchdogs
+  mos_temp_limit_c: 80.0
+  per_motor_timeout_ms: 25
+  sample_timeout_ms: 50.0
+  watchdog_timeout_ms: 120.0
   feedback_fault_max_consecutive: 5
   feedback_fault_settle_time: 0.25
   max_episode_s: 300.0
 
 cameras:
   main:
-    device: /dev/video0
+    # External main camera (SN0002 1080P USB Camera); /dev/video0 is laptop webcam
+    device: /dev/video4
     width: 640
     height: 480
     fps: 30
@@ -83,6 +125,7 @@ cameras:
     buffer_size: 1
     auto_exposure_priority: null
   wrist:
+    # Wrist camera (Generic USB HD Camera 200910120001)
     device: /dev/video2
     width: 640
     height: 480
@@ -91,27 +134,24 @@ cameras:
     buffer_size: 4
     auto_exposure_priority: false
   color_space: RGB
-  max_camera_age_ms: 100.0
-  max_camera_skew_ms: 50.0
+  max_camera_skew_ms: 45.0
+  max_feedback_skew_ms: 60.0
+  max_camera_age_ms: 80.0
+  prediction_timeout_ms: 160.0
 
 control:
   fps: 25
   image_size: [224, 224]
   resize_interpolation: INTER_AREA
   action_execution_horizon: 8
-  # 0.0 disables temporal ensembling (uses chunk queue of length action_execution_horizon).
-  # Set > 0.0 (e.g. 0.05 ~ 0.1) to enable exponential-weighted temporal ensembling (re-infers every step).
+  # 0.0 disables temporal ensembling; 0.05 ~ 0.1 smooths chunk boundaries on real robot.
   temporal_ensemble_alpha: 0.0
   binarize_gripper: false
 
 # Official Seeed Studio / ReBot RS IK configuration (NO custom IK math implemented locally).
-# Policy main path outputs 7D absolute joint angles directly; official IK is only invoked
-# for optional Cartesian operations (workspace checks, Cartesian reset, EEF micro-adjustments).
 use_official_ik: true
 official_ik:
-  # Optional explicit Python module path or override via env var REBOT_OFFICIAL_IK_MODULE
   module_path: null
-  # Official QP/IK parameters passed through to lerobot-teleoperator-rebot-vr / official SDK
   qp_solver: scipy
   qp_position_cost: 20.0
   qp_position_gain: 3.0
@@ -127,7 +167,6 @@ official_ik:
   joint_limit_margin_deg: 2.0
 
 model_defaults:
-  # Default paths relative to the Roll-JEPA repository root (can be overridden by CLI flags)
   policy_config: configs/rebot_b601_dual_roll_jepa.yaml
   task_mapping: data/rebot_b601_rs_hdf5_224/task_mapping.json
   norm_stats: data/rebot_b601_rs_hdf5_224/rebot_b601_stats_proprio7.json

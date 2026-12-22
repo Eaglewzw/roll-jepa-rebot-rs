@@ -104,12 +104,17 @@ class CNNBPTTPolicy(nn.Module):
         )
 
     def load_norm_stats(self, path):
-        with open(path, "r", encoding="utf-8") as file:
-            stats = json.load(file)["libero"]
         dimensions = {"action": self.action_dim}
         if self.use_proprio:
             dimensions["proprio"] = self.state_dim
         self.norm_bounds = tuple(f"{name}_{bound}" for name in dimensions for bound in ("min", "max"))
+        if path is None:
+            for name, dim in dimensions.items():
+                for bound in ("min", "max"):
+                    self.register_buffer(f"{name}_{bound}", torch.zeros(dim, dtype=torch.float32))
+            return
+        with open(path, "r", encoding="utf-8") as file:
+            stats = json.load(file)["libero"]
         for name, dim in dimensions.items():
             for bound in ("min", "max"):
                 values = torch.tensor(stats[name][bound], dtype=torch.float32)

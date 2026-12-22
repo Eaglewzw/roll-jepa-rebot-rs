@@ -1,35 +1,53 @@
 #!/usr/bin/env python3
-"""Standalone 25Hz Real-Robot Inference Loop for Seeed Studio ReBot B601 RS (Roll-JEPA).
+"""Standalone 25Hz Real-Robot Inference & Safety Validation for Seeed Studio ReBot B601 RS (Roll-JEPA).
 
-Usage examples:
-  1) Dry-run with synthetic images (no robot / no camera required):
-     python3 rebot_rs_deploy/infer_rebot_rs.py \
-       --checkpoint checkpoints/<run>/checkpoint_epoch_50.pt \
-       --task 0 --dry_run --max_steps 50
+Progressive verification workflow:
+  1) Offline self-test (no robot / no camera):
+     .venv/bin/python rebot_rs_deploy/infer_rebot_rs.py \
+       --mode selftest \
+       --checkpoint results/exp02_recolor_20pairs/checkpoint_epoch_4_infer.pt \
+       --task 0
 
-  2) Dry-run with recorded HDF5 episode replay (computes per-joint MAE & checks safety clamps):
-     python3 rebot_rs_deploy/infer_rebot_rs.py \
-       --checkpoint checkpoints/<run>/checkpoint_epoch_50.pt \
-       --replay_hdf5 data/rebot_b601_rs_hdf5_224/rebot_b601_rs/<task_slug>/demo_val/data/episode_00000.hdf5 \
-       --dry_run
+  2) Dual-camera check (verifies MAIN vs WRIST assignment, FPS, and inter-camera skew):
+     .venv/bin/python rebot_rs_deploy/infer_rebot_rs.py \
+       --mode camera --seconds 5 --save_image logs/camera_check.jpg
 
-  3) Real CAN (can0) 25Hz closed-loop deployment:
-     python3 rebot_rs_deploy/infer_rebot_rs.py \
-       --checkpoint checkpoints/<run>/checkpoint_epoch_50.pt \
-       --task "将浅蓝色方块叠放到绿色方块上" \
-       --deploy_config rebot_rs_deploy/config_rebot_rs.yaml
+  3) Read-only hardware preview (reads CAN feedback + cameras + runs policy & safety guard; NEVER enables motors):
+     .venv/bin/python rebot_rs_deploy/infer_rebot_rs.py \
+       --mode preview \
+       --checkpoint results/exp02_recolor_20pairs/checkpoint_epoch_4_infer.pt \
+       --task "将浅蓝色方块叠放到绿色方块上" --seconds 10
+
+  4) Real CAN/MIT deployment:
+     # 4a) Staging-only check (home -> initial_q -> 3s hold -> return_to_zero -> disable):
+     .venv/bin/python rebot_rs_deploy/infer_rebot_rs.py --mode mit --initial_only --seconds 3
+
+     # 4b) Conservative trial run (5 deg arm / 30 mm TCP / 5 mm/step caps):
+     .venv/bin/python rebot_rs_deploy/infer_rebot_rs.py \
+       --mode mit --trial \
+       --checkpoint results/exp02_recolor_20pairs/checkpoint_epoch_4_infer.pt \
+       --task "将浅蓝色方块叠放到绿色方块上"
+
+     # 4c) Full closed-loop rollout (1st Ctrl+C = smooth return-to-zero; 2nd Ctrl+C = immediate disable):
+     .venv/bin/python rebot_rs_deploy/infer_rebot_rs.py \
+       --mode mit \
+       --checkpoint results/exp02_recolor_20pairs/checkpoint_epoch_4_infer.pt \
+       --task "将浅蓝色方块叠放到绿色方块上"
 """
 
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import logging
 import re
 import signal
 import sys
+import threading
 import time
 from collections import defaultdict, deque
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -51,6 +69,7 @@ from robot_interface import (
     MockReBotRSInterface,
     create_robot_interface,
 )
+from safety_guard import HardwareFault, ReBotSafetyGuard, TargetLimit
 from utils.training import validate_proprio_mode
 
 logger = logging.getLogger("rebot_rs_deploy")
@@ -126,15 +145,17 @@ def resolve_task_id(
     ckpt_task_names: list[str],
     task_mapping_path: Path | None = None,
 ) -> tuple[int, str, str]:
-    """Resolve user `--task` (integer ID, slug, English or Chinese instruction) to model task_id.
-
-    Returns:
-        (model_task_id, task_slug, human_instruction)
-    """
+    """Resolve user `--task` (integer ID, slug, English or Chinese instruction) to model task_id."""
     tasks_meta: list[dict[str, Any]] = []
     if task_mapping_path is not None and task_mapping_path.is_file():
         mapping = json.loads(task_mapping_path.read_text(encoding="utf-8"))
         tasks_meta = list(mapping.get("tasks", []))
+    else:
+        # Standalone fallback: derive human-readable instructions directly from checkpoint task_names
+        tasks_meta = [
+            {"task_id": idx, "task_slug": slug, "instruction": slug.replace("_", " ")}
+            for idx, slug in enumerate(ckpt_task_names)
+        ]
 
     slug_to_ckpt_id = {slug: idx for idx, slug in enumerate(ckpt_task_names)}
     slug_to_instr = {t["task_slug"]: t.get("instruction", t["task_slug"]) for t in tasks_meta}
@@ -144,7 +165,6 @@ def resolve_task_id(
     # 1. Integer task_id (0..N-1)
     if re.fullmatch(r"\d+", query_str):
         req_id = int(query_str)
-        # Prefer task_mapping.json lookup so task_id maps cleanly through task_slug -> ckpt_task_names
         for item in tasks_meta:
             if int(item["task_id"]) == req_id and item["task_slug"] in slug_to_ckpt_id:
                 slug = item["task_slug"]
@@ -196,7 +216,6 @@ def resolve_task_id(
         if len(zh_matches) == 1:
             return zh_matches[0]
         if len(zh_matches) > 1:
-            # Prefer exact phrase "stack the <src> block on the <dst> block"
             exact_phrase = f"stack the {src_color} block on the {dst_color} block"
             for cand in zh_matches:
                 if cand[2].lower() == exact_phrase:
@@ -244,7 +263,6 @@ class ActionChunkController:
         return len(self._queue) == 0
 
     def push_chunk(self, step_idx: int, chunk_deg: np.ndarray) -> None:
-        """Store a newly predicted (T, 7) action chunk (degrees)."""
         if self.use_temporal_ensembling:
             for offset in range(min(self.chunk_size, len(chunk_deg))):
                 self._ensemble_buffer[step_idx + offset].append((step_idx, chunk_deg[offset].copy()))
@@ -254,7 +272,6 @@ class ActionChunkController:
                 self._queue.append(chunk_deg[offset].copy())
 
     def pop_action(self, step_idx: int) -> np.ndarray:
-        """Return the 7D target action (degrees) for the current control step."""
         if not self.use_temporal_ensembling:
             if not self._queue:
                 raise RuntimeError("Action queue is empty; call push_chunk() before pop_action().")
@@ -263,86 +280,169 @@ class ActionChunkController:
         candidates = self._ensemble_buffer.pop(step_idx, [])
         if not candidates:
             raise RuntimeError(f"No temporal ensemble predictions available for step {step_idx}.")
-        # Exponentially decay older predictions: w = exp(-alpha * age)
         weights = np.array(
             [np.exp(-self.alpha * (step_idx - pred_step)) for pred_step, _ in candidates],
             dtype=np.float64,
         )
         weights /= np.sum(weights)
         actions = np.stack([act for _, act in candidates], axis=0).astype(np.float64)
-        blended = np.sum(actions * weights[:, None], axis=0)
-        return blended.astype(np.float32)
+        return np.sum(actions * weights[:, None], axis=0).astype(np.float32)
+
+
+class _CameraThread:
+    """Dedicated V4L2 reader thread keeping only the latest decoded RGB frame."""
+
+    def __init__(self, name: str, cfg: Mapping[str, Any]) -> None:
+        self.name = name
+        self.cfg = dict(cfg)
+        self.device = self.cfg.get("device", "/dev/video4" if name == "main" else "/dev/video2")
+        self._cap: cv2.VideoCapture | None = None
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._latest_rgb: np.ndarray | None = None
+        self._latest_ts_ns: int = 0
+        self._seq: int = 0
+        self._error: Exception | None = None
+
+    def open(self) -> None:
+        cap = cv2.VideoCapture(self.device, cv2.CAP_V4L2)
+        if not cap.isOpened():
+            cap = cv2.VideoCapture(self.device)
+        if not cap.isOpened():
+            raise RuntimeError(f"Failed to open camera '{self.name}' at device={self.device}")
+
+        fourcc = self.cfg.get("fourcc", "MJPG")
+        if fourcc:
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*str(fourcc)))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(self.cfg.get("width", 640)))
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(self.cfg.get("height", 480)))
+        cap.set(cv2.CAP_PROP_FPS, int(self.cfg.get("fps", 30)))
+        if self.cfg.get("buffer_size") is not None:
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, int(self.cfg["buffer_size"]))
+        self._cap = cap
+        logger.info(
+            "Opened camera '%s' (%s): %dx%d @ %dfps (req buf=%s, got buf=%s)",
+            self.name,
+            self.device,
+            int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
+            int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+            int(cap.get(cv2.CAP_PROP_FPS)),
+            self.cfg.get("buffer_size"),
+            int(cap.get(cv2.CAP_PROP_BUFFERSIZE)),
+        )
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._loop, name=f"cam-{self.name}", daemon=True)
+        self._thread.start()
+
+    def _loop(self) -> None:
+        assert self._cap is not None
+        while not self._stop_event.is_set():
+            ok, bgr = self._cap.read()
+            ts_ns = time.monotonic_ns()
+            if not ok or bgr is None:
+                with self._lock:
+                    self._error = RuntimeError(f"Camera '{self.name}' ({self.device}) read failed.")
+                break
+            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+            with self._lock:
+                self._latest_rgb = rgb
+                self._latest_ts_ns = ts_ns
+                self._seq += 1
+
+    def get_latest(self) -> tuple[np.ndarray | None, int, int, Exception | None]:
+        with self._lock:
+            return self._latest_rgb, self._latest_ts_ns, self._seq, self._error
+
+    def close(self) -> None:
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=1.0)
+            self._thread = None
+        if self._cap is not None:
+            self._cap.release()
+            self._cap = None
 
 
 class DualCameraCapture:
-    """Captures synchronized RGB frames from main & wrist V4L2/OpenCV cameras."""
+    """Threaded dual-camera capture with host timestamp skew & freshness checks."""
 
     def __init__(self, cameras_cfg: Mapping[str, Any], camera_names: tuple[str, ...]) -> None:
         self.camera_names = camera_names
         self.cameras_cfg = cameras_cfg
-        self.max_age_ms = float(cameras_cfg.get("max_camera_age_ms", 100.0))
-        self.max_skew_ms = float(cameras_cfg.get("max_camera_skew_ms", 50.0))
-        self._caps: dict[str, cv2.VideoCapture] = {}
+        self.max_age_ms = float(cameras_cfg.get("max_camera_age_ms", 60.0))
+        self.max_skew_ms = float(cameras_cfg.get("max_camera_skew_ms", 25.0))
+        self._readers: dict[str, _CameraThread] = {}
+        self._last_seqs: dict[str, int] = {name: 0 for name in camera_names}
 
     def open(self) -> None:
-        for name in self.camera_names:
-            cfg = self.cameras_cfg.get(name, {})
-            device = cfg.get("device", 0 if name == "main" else 2)
-            cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
-            if not cap.isOpened():
-                cap = cv2.VideoCapture(device)
-            if not cap.isOpened():
-                self.close()
-                raise RuntimeError(f"Failed to open camera '{name}' at device={device}")
+        try:
+            for name in self.camera_names:
+                reader = _CameraThread(name, self.cameras_cfg.get(name, {}))
+                reader.open()
+                self._readers[name] = reader
+            # Wait up to 3s for first frame from every camera
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                ready = True
+                for name, reader in self._readers.items():
+                    rgb, _, _, err = reader.get_latest()
+                    if err is not None:
+                        raise err
+                    if rgb is None:
+                        ready = False
+                if ready:
+                    return
+                time.sleep(0.01)
+            raise RuntimeError("Timed out waiting for initial frames from dual cameras.")
+        except Exception:
+            self.close()
+            raise
 
-            fourcc = cfg.get("fourcc")
-            if fourcc:
-                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*str(fourcc)))
-            cap.set(cv2.CAP_PROP_FRAME_WIDTH, int(cfg.get("width", 640)))
-            cap.set(cv2.CAP_PROP_FRAME_HEIGHT, int(cfg.get("height", 480)))
-            cap.set(cv2.CAP_PROP_FPS, int(cfg.get("fps", 30)))
-            if cfg.get("buffer_size") is not None:
-                cap.set(cv2.CAP_PROP_BUFFERSIZE, int(cfg["buffer_size"]))
-            self._caps[name] = cap
-            logger.info(
-                "Opened camera '%s' (%s): %dx%d @ %dfps",
-                name,
-                device,
-                int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
-                int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
-                int(cap.get(cv2.CAP_PROP_FPS)),
-            )
+    def read_synced_frames(
+        self,
+        *,
+        timeout_s: float = 0.16,
+        require_new: bool = True,
+    ) -> tuple[dict[str, np.ndarray], int, float, float]:
+        """Return (rgb_frames, oldest_ts_ns, skew_ms, age_ms)."""
+        deadline = time.monotonic() + timeout_s
+        while True:
+            frames: dict[str, np.ndarray] = {}
+            ts_list: list[int] = []
+            all_fresh = True
+            for name in self.camera_names:
+                rgb, ts_ns, seq, err = self._readers[name].get_latest()
+                if err is not None:
+                    raise err
+                if rgb is None or (require_new and seq <= self._last_seqs[name]):
+                    all_fresh = False
+                    break
+                frames[name] = rgb
+                ts_list.append(ts_ns)
 
-    def read_rgb_frames(self) -> dict[str, np.ndarray]:
-        frames: dict[str, np.ndarray] = {}
-        timestamps_ms: list[float] = []
-        for name in self.camera_names:
-            cap = self._caps[name]
-            ok, bgr = cap.read()
-            ts_ms = time.monotonic() * 1000.0
-            if not ok or bgr is None:
-                raise RuntimeError(f"Failed to read frame from camera '{name}'.")
-            frames[name] = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-            timestamps_ms.append(ts_ms)
+            if all_fresh:
+                now_ns = time.monotonic_ns()
+                oldest_ns = min(ts_list)
+                skew_ms = (max(ts_list) - oldest_ns) / 1e6
+                age_ms = (now_ns - oldest_ns) / 1e6
+                for name in self.camera_names:
+                    _, _, seq, _ = self._readers[name].get_latest()
+                    self._last_seqs[name] = seq
+                return frames, oldest_ns, skew_ms, age_ms
 
-        if len(timestamps_ms) >= 2:
-            skew_ms = max(timestamps_ms) - min(timestamps_ms)
-            if skew_ms > self.max_skew_ms:
-                logger.warning(
-                    "Camera inter-frame skew %.1f ms exceeds max_camera_skew_ms=%.1f ms",
-                    skew_ms,
-                    self.max_skew_ms,
-                )
-        return frames
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Timed out waiting {timeout_s * 1000:.0f} ms for synced dual-camera frames.")
+            time.sleep(0.002)
 
     def close(self) -> None:
-        for cap in self._caps.values():
-            cap.release()
-        self._caps.clear()
+        for reader in self._readers.values():
+            reader.close()
+        self._readers.clear()
 
 
 class SyntheticCameraSource:
-    """Generates deterministic 640x480 RGB test frames for --dry_run without cameras."""
+    """Generates deterministic 640x480 RGB test frames for selftest / --dry_run."""
 
     def __init__(self, cameras_cfg: Mapping[str, Any], camera_names: tuple[str, ...]) -> None:
         self.camera_names = camera_names
@@ -359,14 +459,19 @@ class SyntheticCameraSource:
     def open(self) -> None:
         logger.info("[DRY-RUN] Using SyntheticCameraSource (640x480 RGB -> 224x224 INTER_AREA).")
 
-    def read_rgb_frames(self) -> dict[str, np.ndarray]:
+    def read_synced_frames(
+        self,
+        *,
+        timeout_s: float = 0.16,
+        require_new: bool = True,
+    ) -> tuple[dict[str, np.ndarray], int, float, float]:
         frames: dict[str, np.ndarray] = {}
         for idx, name in enumerate(self.camera_names):
             h, w, c = self.shapes[name]
             val = (self._step * 5 + idx * 60) % 255
             frames[name] = np.full((h, w, c), val, dtype=np.uint8)
         self._step += 1
-        return frames
+        return frames, time.monotonic_ns(), 0.0, 0.0
 
     def close(self) -> None:
         pass
@@ -400,10 +505,7 @@ class HDF5ReplaySource:
         if self._cursor >= self.length:
             return None
         idx = self._cursor
-        frames = {
-            cam: self._h5["observation"][cam]["rgb"][idx]
-            for cam in self.camera_names
-        }
+        frames = {cam: self._h5["observation"][cam]["rgb"][idx] for cam in self.camera_names}
         state = self.proprio[idx]
         gt = self.gt_action[idx]
         self._cursor += 1
@@ -414,7 +516,7 @@ class HDF5ReplaySource:
 
 
 class RollJEPAReBotPolicyRunner:
-    """Loads Roll-JEPA checkpoint and runs fast GPU/CPU inference for 7D joint-space actions."""
+    """Loads Roll-JEPA checkpoint (standalone without dataset dir) and runs 7D inference."""
 
     def __init__(
         self,
@@ -426,13 +528,16 @@ class RollJEPAReBotPolicyRunner:
         self.checkpoint_path = checkpoint_path
         self.policy_config = OmegaConf.load(policy_config_path)
 
-        resolved_stats = (
-            resolve_repo_path(norm_stats_path)
-            if norm_stats_path is not None
-            else resolve_repo_path(self.policy_config.dataset.norm_stats_path)
-        )
-        if not resolved_stats.is_file():
-            raise FileNotFoundError(f"Normalization stats JSON not found: {resolved_stats}")
+        # Standalone support: use external JSON if present, else restore norm stats from checkpoint buffers
+        resolved_stats: Path | None = None
+        if norm_stats_path is not None:
+            resolved_stats = resolve_repo_path(norm_stats_path)
+            if not resolved_stats.is_file():
+                raise FileNotFoundError(f"Requested --norm_stats JSON not found: {resolved_stats}")
+        else:
+            cfg_stats = resolve_repo_path(self.policy_config.dataset.norm_stats_path)
+            if cfg_stats.is_file():
+                resolved_stats = cfg_stats
 
         if device_str:
             self.device = torch.device(device_str)
@@ -444,8 +549,20 @@ class RollJEPAReBotPolicyRunner:
         validate_proprio_mode(self.policy_config, checkpoint)
         self.task_names: list[str] = list(checkpoint["task_names"])
 
-        self.model = create_jepa_model(self.policy_config, self.task_names, str(resolved_stats))
+        self.model = create_jepa_model(
+            self.policy_config,
+            self.task_names,
+            str(resolved_stats) if resolved_stats is not None else None,
+        )
         self.model.load_state_dict(checkpoint["model_state_dict"])
+
+        # Sanity-check that normalization buffers were populated properly
+        if torch.any(self.model.action_max <= self.model.action_min):
+            raise RuntimeError(
+                "Invalid action normalization buffers (action_max <= action_min). "
+                "Pass --norm_stats explicitly."
+            )
+
         self.model.to(device=self.device, dtype=torch.float32)
         self.model.eval()
 
@@ -460,10 +577,11 @@ class RollJEPAReBotPolicyRunner:
             raise ValueError(f"Expected 7D ReBot B601 RS actions, got action_dim={self.action_dim}")
 
         logger.info(
-            "Loaded Roll-JEPA policy from %s (device=%s, bf16=%s, cameras=%s, chunk=%d, tasks=%d)",
+            "Loaded Roll-JEPA policy from %s (device=%s, bf16=%s, stats=%s, cameras=%s, chunk=%d, tasks=%d)",
             checkpoint_path,
             self.device,
             self.use_bf16,
+            str(resolved_stats) if resolved_stats is not None else "checkpoint-buffers",
             self.camera_names,
             self.action_chunk_size,
             len(self.task_names),
@@ -508,127 +626,366 @@ class RollJEPAReBotPolicyRunner:
         return actions_deg.astype(np.float32), latency_ms
 
 
-def build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        description="Seeed Studio ReBot B601 RS 25Hz Real-Robot Inference (Roll-JEPA)."
-    )
-    parser.add_argument(
-        "--checkpoint",
-        type=Path,
-        required=True,
-        help="Path to trained Roll-JEPA checkpoint_epoch_*.pt",
-    )
-    parser.add_argument(
-        "--deploy_config",
-        type=Path,
-        default=DEPLOY_DIR / "config_rebot_rs.yaml",
-        help="Path to ReBot RS deployment YAML config.",
-    )
-    parser.add_argument(
-        "--policy_config",
-        type=Path,
-        default=None,
-        help="Path to training config_roll_jepa.yaml (auto-detected next to checkpoint if omitted).",
-    )
-    parser.add_argument(
-        "--task_mapping",
-        type=Path,
-        default=None,
-        help="Path to task_mapping.json for task ID / EN / ZH resolution.",
-    )
-    parser.add_argument(
-        "--norm_stats",
-        type=Path,
-        default=None,
-        help="Optional override for normalization stats JSON.",
-    )
-    parser.add_argument(
-        "--task",
-        type=str,
-        default=None,
-        help="Task ID (0~19), task_slug, English instruction, or Chinese instruction.",
-    )
-    parser.add_argument(
-        "--dry_run",
-        action="store_true",
-        help="Run without physical CAN robot hardware (uses MockReBotRSInterface).",
-    )
-    parser.add_argument(
-        "--replay_hdf5",
-        type=Path,
-        default=None,
-        help="Optional HDF5 episode to replay during --dry_run (also computes prediction MAE).",
-    )
-    parser.add_argument(
-        "--max_steps",
-        type=int,
-        default=0,
-        help="Max control steps to execute (0 = run until max_episode_s, EOF, or Ctrl+C).",
-    )
-    parser.add_argument(
-        "--fps",
-        type=float,
-        default=None,
-        help="Override control loop frequency in Hz (default: 25Hz from config_rebot_rs.yaml).",
-    )
-    parser.add_argument(
-        "--action_horizon",
-        type=int,
-        default=None,
-        help="Override action_execution_horizon (default: 8).",
-    )
-    parser.add_argument(
-        "--temporal_ensemble_alpha",
-        type=float,
-        default=None,
-        help="Override temporal_ensemble_alpha (0.0 disables ensembling; >0 enables smoothing).",
-    )
-    parser.add_argument(
-        "--skip_move_to_initial",
-        action="store_true",
-        help="Skip moving to initial_q_rad before starting closed-loop inference.",
-    )
-    parser.add_argument(
-        "--device",
-        type=str,
-        default=None,
-        help="PyTorch device override (e.g. 'cuda', 'cuda:0', 'cpu').",
-    )
-    parser.add_argument(
-        "--log_interval",
-        type=int,
-        default=25,
-        help="Log loop diagnostics every N steps (default: 25 = 1s at 25Hz).",
-    )
-    return parser
+def _make_session_dir(mode: str, log_root: Path) -> Path:
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    session_dir = log_root / mode / ts
+    session_dir.mkdir(parents=True, exist_ok=True)
+    return session_dir
 
 
-def main() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+def _resolve_policy_config(args: argparse.Namespace, deploy_cfg: dict[str, Any], ckpt_path: Path) -> Path:
+    if args.policy_config is not None:
+        return resolve_repo_path(args.policy_config)
+    if (ckpt_path.parent / "config_roll_jepa.yaml").is_file():
+        return ckpt_path.parent / "config_roll_jepa.yaml"
+    return resolve_repo_path(
+        deploy_cfg.get("model_defaults", {}).get(
+            "policy_config", "configs/rebot_b601_dual_roll_jepa.yaml"
+        )
     )
-    args = build_arg_parser().parse_args()
 
-    deploy_cfg = OmegaConf.to_container(OmegaConf.load(args.deploy_config), resolve=True)
-    assert isinstance(deploy_cfg, dict)
 
-    # Resolve policy_config path (CLI -> checkpoint dir config_roll_jepa.yaml -> deploy defaults)
+def _apply_cli_overrides(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> None:
+    cams = deploy_cfg.setdefault("cameras", {})
+    if args.main_camera:
+        cams.setdefault("main", {})["device"] = args.main_camera
+    if args.wrist_camera:
+        cams.setdefault("wrist", {})["device"] = args.wrist_camera
+    if args.no_require_calibration:
+        deploy_cfg.setdefault("robot", {})["require_calibration"] = False
+
+
+def run_selftest(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> None:
+    """Mode 1: Offline self-test (URDF SHA-256, ReBotSafetyGuard unit checks, GPU inference speed)."""
+    logger.info("=== [SELFTEST] 1/3 Verifying URDF SHA-256 & ReBotSafetyGuard ===")
+    guard = ReBotSafetyGuard(deploy_cfg.get("safety", {}), deploy_cfg.get("robot", {}))
+    if args.workspace is not None:
+        guard.apply_workspace_override(args.workspace)
+    logger.info("URDF verified (sha256=%s...)", guard.kinematics.sha256[:16])
+
+    init_deg = np.r_[np.rad2deg(guard.initial_arm_rad), guard.gripper_open_deg]
+    tcp_init = guard.check_pose_deg(init_deg, preparing=False, measured=False)
+    logger.info("Initial pose FK TCP = %s m (within workspace OK)", np.round(tcp_init, 4).tolist())
+
+    # Negative check 1: NaN rejected as TargetLimit
+    try:
+        guard.shape_policy_target_deg([float("nan")] * 7, init_deg, np.zeros(7), 0.04)
+        raise AssertionError("NaN target was NOT rejected!")
+    except TargetLimit:
+        pass
+
+    # Negative check 2: Gripper overshoot clipped independently without rejecting arm
+    rep = guard.shape_policy_target_deg(
+        np.r_[init_deg[:6], 350.0], init_deg, np.zeros(7), 0.04, anchor_deg=init_deg
+    )
+    assert rep.gripper_clipped and rep.clamped_target_deg[6] <= guard.gripper_open_deg + 1e-3
+
+    # Negative check 3: Trial excursion cap blocks > 5 deg displacement
+    trial_guard = ReBotSafetyGuard(deploy_cfg.get("safety", {}), deploy_cfg.get("robot", {}))
+    trial_guard.enable_trial_mode(arm_excursion_deg=5.0, tcp_excursion_m=0.03, max_tcp_step_m=0.005)
+    far_deg = init_deg.copy()
+    far_deg[0] += 8.0
+    try:
+        trial_guard.check_pose_deg(far_deg, anchor_deg=init_deg)
+        raise AssertionError("Trial excursion cap did NOT block 8 deg excursion!")
+    except ValueError:
+        pass
+    logger.info("ReBotSafetyGuard negative & positive checks PASSED.")
+
+    if args.checkpoint is None:
+        logger.info("No --checkpoint passed; skipping model benchmark.")
+        return
+
+    logger.info("=== [SELFTEST] 2/3 Loading Roll-JEPA checkpoint (standalone) ===")
+    ckpt_path = resolve_repo_path(args.checkpoint)
+    policy_cfg_path = _resolve_policy_config(args, deploy_cfg, ckpt_path)
+    policy = RollJEPAReBotPolicyRunner(
+        checkpoint_path=ckpt_path,
+        policy_config_path=policy_cfg_path,
+        norm_stats_path=args.norm_stats,
+        device_str=args.device,
+    )
+    task_id, task_slug, task_instr = resolve_task_id(args.task or "0", policy.task_names)
+    logger.info("Task check OK: [%d] %s (%s)", task_id, task_slug, task_instr)
+
+    logger.info("=== [SELFTEST] 3/3 Running 25-step synthetic 25Hz inference benchmark ===")
+    cam_src = SyntheticCameraSource(deploy_cfg.get("cameras", {}), policy.camera_names)
+    cam_src.open()
+    latencies: list[float] = []
+    # Warmup
+    frames, _, _, _ = cam_src.read_synced_frames()
+    policy.predict_chunk_deg(frames, init_deg.astype(np.float32), task_id)
+    for _ in range(25):
+        frames, _, _, _ = cam_src.read_synced_frames()
+        chunk, lat = policy.predict_chunk_deg(frames, init_deg.astype(np.float32), task_id)
+        latencies.append(lat)
+        assert chunk.shape == (policy.action_chunk_size, 7) and np.all(np.isfinite(chunk))
+    cam_src.close()
+
+    arr = np.array(latencies)
+    logger.info(
+        "SELFTEST PASSED | device=%s | infer P50=%.2f ms, P95=%.2f ms, max=%.2f ms (25Hz budget=40.0 ms)",
+        policy.device,
+        float(np.percentile(arr, 50)),
+        float(np.percentile(arr, 95)),
+        float(np.max(arr)),
+    )
+
+
+def run_camera_check(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> None:
+    """Mode 2: Dual-camera verification (MAIN vs WRIST view check, FPS, inter-camera skew)."""
+    cam_names = ("main", "wrist")
+    cams = DualCameraCapture(deploy_cfg.get("cameras", {}), cam_names)
+    cams.open()
+    skews: list[float] = []
+    ages: list[float] = []
+    duration_s = float(args.seconds if args.seconds is not None else 5.0)
+    t0 = time.monotonic()
+    last_frames: dict[str, np.ndarray] | None = None
+    try:
+        while time.monotonic() - t0 < duration_s:
+            frames, _, skew_ms, age_ms = cams.read_synced_frames(timeout_s=0.5, require_new=True)
+            skews.append(skew_ms)
+            ages.append(age_ms)
+            last_frames = frames
+            if args.show:
+                vis = _compose_dual_preview(frames, skew_ms)
+                cv2.imshow("ReBot RS Dual Camera Check (press Q to close)", cv2.cvtColor(vis, cv2.COLOR_RGB2BGR))
+                if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
+                    break
+    finally:
+        cams.close()
+        if args.show:
+            cv2.destroyAllWindows()
+
+    elapsed = max(time.monotonic() - t0, 1e-6)
+    fps = len(skews) / elapsed
+    logger.info(
+        "CAMERA CHECK DONE | pairs=%d | paired_fps=%.1f Hz | skew P50=%.1fms P95=%.1fms max=%.1fms",
+        len(skews),
+        fps,
+        float(np.percentile(skews, 50)) if skews else 0.0,
+        float(np.percentile(skews, 95)) if skews else 0.0,
+        float(np.max(skews)) if skews else 0.0,
+    )
+    if last_frames is not None and args.save_image is not None:
+        out_path = resolve_repo_path(args.save_image)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        vis = _compose_dual_preview(last_frames, skews[-1] if skews else 0.0)
+        cv2.imwrite(str(out_path), cv2.cvtColor(vis, cv2.COLOR_RGB2BGR))
+        logger.info("Saved labeled MAIN | WRIST snapshot to %s", out_path)
+
+
+def _compose_dual_preview(
+    frames: Mapping[str, np.ndarray],
+    skew_ms: float,
+    status_text: str = "",
+) -> np.ndarray:
+    main_img = frames["main"].copy()
+    wrist_img = frames["wrist"].copy()
+    cv2.putText(main_img, "MAIN", (16, 36), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 255, 0), 2)
+    if status_text:
+        color = (255, 80, 80) if ("HOLD" in status_text or "BLOCKED" in status_text) else (0, 255, 0)
+        cv2.putText(main_img, status_text, (16, 74), cv2.FONT_HERSHEY_SIMPLEX, 0.75, color, 2)
+    cv2.putText(
+        wrist_img,
+        f"WRIST (skew={skew_ms:.1f}ms)",
+        (16, 36),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.9,
+        (0, 255, 255),
+        2,
+    )
+    return np.concatenate([main_img, wrist_img], axis=1)
+
+
+def run_preview(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> None:
+    """Mode 3: Read-only hardware preview (CAN feedback + dual cameras + policy + safety guard; NO torque)."""
+    if args.checkpoint is None:
+        raise ValueError("--mode preview requires --checkpoint.")
+    ckpt_path = resolve_repo_path(args.checkpoint)
+    policy_cfg_path = _resolve_policy_config(args, deploy_cfg, ckpt_path)
+    policy = RollJEPAReBotPolicyRunner(
+        checkpoint_path=ckpt_path,
+        policy_config_path=policy_cfg_path,
+        norm_stats_path=args.norm_stats,
+        device_str=args.device,
+    )
+    task_id, task_slug, task_instr = resolve_task_id(args.task or "0", policy.task_names)
+    logger.info("PREVIEW task: [%d] %s (%s)", task_id, task_slug, task_instr)
+
+    robot = create_robot_interface(deploy_cfg, dry_run=args.dry_run, read_only=True)
+    if args.workspace is not None:
+        robot.safety_guard.apply_workspace_override(args.workspace)
+    if args.trial:
+        td = deploy_cfg.get("safety", {}).get("trial_defaults", {})
+        robot.safety_guard.enable_trial_mode(
+            arm_excursion_deg=float(td.get("arm_excursion_deg", 5.0)),
+            tcp_excursion_m=float(td.get("tcp_excursion_m", 0.03)),
+            max_tcp_step_m=float(td.get("max_tcp_step_m", 0.005)),
+        )
+
+    cams: DualCameraCapture | SyntheticCameraSource = (
+        SyntheticCameraSource(deploy_cfg.get("cameras", {}), policy.camera_names)
+        if args.dry_run
+        else DualCameraCapture(deploy_cfg.get("cameras", {}), policy.camera_names)
+    )
+    session_dir = _make_session_dir("preview", Path(args.log_dir))
+    pred_log_f = (session_dir / "predictions.jsonl").open("w", encoding="utf-8")
+
+    duration_s = float(args.seconds if args.seconds is not None else 10.0)
+    blocked_count = 0
+    step = 0
+    try:
+        robot.connect()
+        cams.open()
+        t0 = time.monotonic()
+        first_q = robot.get_feedback_sample(preparing=False, validate_limits=False).positions_deg
+        robot.set_policy_anchor_deg(first_q)
+        logger.info("Initial measured q_deg (read-only): %s", np.round(first_q, 2).tolist())
+
+        while time.monotonic() - t0 < duration_s:
+            frames, oldest_cam_ns, cam_skew_ms, cam_age_ms = cams.read_synced_frames(timeout_s=0.3)
+            fb = robot.get_feedback_sample(preparing=False, validate_limits=False)
+            fb_skew_ms = abs(fb.midpoint_ns - oldest_cam_ns) / 1e6
+            chunk_deg, infer_ms = policy.predict_chunk_deg(frames, fb.positions_deg, task_id)
+            raw_target = chunk_deg[0]
+
+            block_reason: str | None = None
+            shaped_deg = None
+            try:
+                rep = robot.safety_guard.shape_policy_target_deg(
+                    raw_target,
+                    fb.positions_deg,
+                    np.zeros(7),
+                    0.04,
+                    anchor_deg=robot.policy_anchor_deg,
+                )
+                shaped_deg = rep.clamped_target_deg.tolist()
+            except TargetLimit as exc:
+                block_reason = str(exc)
+                blocked_count += 1
+
+            pred_log_f.write(
+                json.dumps(
+                    {
+                        "step": step,
+                        "measured_deg": np.round(fb.positions_deg, 3).tolist(),
+                        "raw_target_deg": np.round(raw_target, 3).tolist(),
+                        "shaped_deg": None if shaped_deg is None else [round(v, 3) for v in shaped_deg],
+                        "blocked": block_reason,
+                        "infer_ms": round(infer_ms, 2),
+                        "can_span_ms": round(fb.span_ms, 2),
+                        "cam_skew_ms": round(cam_skew_ms, 2),
+                        "fb_skew_ms": round(fb_skew_ms, 2),
+                        "t_mos_max_c": fb.t_mos_max_c,
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+
+            if step % max(1, args.log_interval) == 0:
+                logger.info(
+                    "[PREVIEW %3d] infer=%.1fms can=%.1fms cam_skew=%.1fms fb_skew=%.1fms | "
+                    "q7=%.1f->%.1f deg | %s",
+                    step,
+                    infer_ms,
+                    fb.span_ms,
+                    cam_skew_ms,
+                    fb_skew_ms,
+                    float(fb.positions_deg[6]),
+                    float(raw_target[6]),
+                    f"BLOCKED: {block_reason}" if block_reason else "OK",
+                )
+            if args.show:
+                st = f"BLOCKED" if block_reason else f"PREVIEW step={step}"
+                vis = _compose_dual_preview(frames, cam_skew_ms, status_text=st)
+                cv2.imshow("ReBot RS Dual Camera (Q=return-to-zero)", cv2.cvtColor(vis, cv2.COLOR_RGB2BGR))
+                if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
+                    break
+            step += 1
+            time.sleep(0.04)
+    finally:
+        pred_log_f.close()
+        cams.close()
+        if args.show:
+            cv2.destroyAllWindows()
+        robot.disconnect(return_to_zero=False)
+        logger.info("PREVIEW DONE | steps=%d | blocked=%d | log=%s", step, blocked_count, session_dir)
+
+
+def run_mit_or_dry_run(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> None:
+    """Mode 4: Real CAN/MIT closed-loop rollout (or --dry_run / --replay_hdf5)."""
+    robot = create_robot_interface(deploy_cfg, dry_run=args.dry_run, read_only=False)
+    if args.workspace is not None:
+        robot.safety_guard.apply_workspace_override(args.workspace)
+    if args.trial:
+        td = deploy_cfg.get("safety", {}).get("trial_defaults", {})
+        robot.safety_guard.enable_trial_mode(
+            arm_excursion_deg=float(td.get("arm_excursion_deg", 5.0)),
+            tcp_excursion_m=float(td.get("tcp_excursion_m", 0.03)),
+            max_tcp_step_m=float(td.get("max_tcp_step_m", 0.005)),
+        )
+        logger.info(
+            "TRIAL MODE ACTIVE: arm_excursion<=%.1f deg, tcp_excursion<=%.1f mm, tcp_step<=%.1f mm",
+            robot.safety_guard.trial_max_arm_excursion_deg,
+            robot.safety_guard.trial_max_tcp_excursion_m * 1000.0,
+            robot.safety_guard.max_tcp_step_m * 1000.0,
+        )
+
+    # Two-stage Ctrl+C handler: 1st = graceful return-to-zero; 2nd = immediate torque disable
+    interrupt_count = 0
+    immediate_disable = False
+
+    def _handle_signal(signum: int, _frame: Any) -> None:
+        nonlocal interrupt_count, immediate_disable
+        if signum == signal.SIGTERM:
+            immediate_disable = True
+            logger.critical("Received SIGTERM; requesting IMMEDIATE torque disable!")
+            return
+        interrupt_count += 1
+        if interrupt_count == 1:
+            logger.warning(
+                "Received Ctrl+C (1/2): initiating smooth return-to-zero -> disable. "
+                "Press Ctrl+C again to abort return and immediately disable torque."
+            )
+        else:
+            immediate_disable = True
+            logger.critical("Received Ctrl+C (2/2): aborting return-to-zero and DISABLING torque immediately!")
+
+    signal.signal(signal.SIGINT, _handle_signal)
+    signal.signal(signal.SIGTERM, _handle_signal)
+
+    # Initial-only staging verification (no cameras, no policy model)
+    if args.initial_only:
+        hold_s = float(args.seconds if args.seconds is not None else 3.0)
+        try:
+            robot.connect()
+            ok = robot.stage_for_policy(
+                skip_move_to_initial=False,
+                should_stop=lambda: interrupt_count >= 1 or immediate_disable,
+            )
+            if ok:
+                logger.info("INITIAL-ONLY: holding initial pose for %.1fs...", hold_s)
+                end_t = time.monotonic() + hold_s
+                while time.monotonic() < end_t and interrupt_count == 0 and not immediate_disable:
+                    robot.get_feedback_sample(preparing=False)
+                    robot.hold_current_pose()
+                    time.sleep(0.02)
+        finally:
+            robot.disconnect(
+                return_to_zero=not immediate_disable,
+                should_stop=lambda: immediate_disable,
+            )
+        return
+
+    if args.checkpoint is None:
+        raise ValueError("--checkpoint is required unless --initial_only is set.")
     ckpt_path = resolve_repo_path(args.checkpoint)
     if not ckpt_path.is_file():
         raise FileNotFoundError(f"Checkpoint not found: {ckpt_path}")
-
-    if args.policy_config is not None:
-        policy_cfg_path = resolve_repo_path(args.policy_config)
-    elif (ckpt_path.parent / "config_roll_jepa.yaml").is_file():
-        policy_cfg_path = ckpt_path.parent / "config_roll_jepa.yaml"
-    else:
-        policy_cfg_path = resolve_repo_path(
-            deploy_cfg.get("model_defaults", {}).get(
-                "policy_config", "configs/rebot_b601_dual_roll_jepa.yaml"
-            )
-        )
-
+    policy_cfg_path = _resolve_policy_config(args, deploy_cfg, ckpt_path)
     task_mapping_path = (
         resolve_repo_path(args.task_mapping)
         if args.task_mapping is not None
@@ -638,11 +995,9 @@ def main() -> None:
             )
         )
     )
-
     if args.replay_hdf5 is not None and not args.dry_run:
         raise ValueError("--replay_hdf5 is only supported together with --dry_run.")
 
-    # Load Roll-JEPA policy
     policy = RollJEPAReBotPolicyRunner(
         checkpoint_path=ckpt_path,
         policy_config_path=policy_cfg_path,
@@ -650,7 +1005,6 @@ def main() -> None:
         device_str=args.device,
     )
 
-    # Initialize visual source (HDF5 replay / synthetic / live dual cameras)
     replay_source: HDF5ReplaySource | None = None
     camera_source: DualCameraCapture | SyntheticCameraSource | None = None
     if args.replay_hdf5 is not None:
@@ -660,14 +1014,12 @@ def main() -> None:
     else:
         camera_source = DualCameraCapture(deploy_cfg.get("cameras", {}), policy.camera_names)
 
-    # Resolve task_id
     task_query = args.task
     if task_query is None:
         if replay_source is not None and replay_source.task_slug:
             task_query = replay_source.task_slug
         else:
             raise ValueError("Please specify --task (task_id 0~19, task_slug, EN or ZH name).")
-
     model_task_id, task_slug, task_instr = resolve_task_id(
         task_query=task_query,
         ckpt_task_names=policy.task_names,
@@ -675,9 +1027,12 @@ def main() -> None:
     )
     logger.info("Resolved task: id=%d | slug='%s' | instruction='%s'", model_task_id, task_slug, task_instr)
 
-    # Control parameters
     control_cfg = deploy_cfg.get("control", {})
     safety_cfg = deploy_cfg.get("safety", {})
+    cams_cfg = deploy_cfg.get("cameras", {})
+    if bool(control_cfg.get("binarize_gripper", False)):
+        raise ValueError("Gripper binarization MUST remain false for ReBot B601 RS (0~310.12 deg).")
+
     fps = float(args.fps if args.fps is not None else control_cfg.get("fps", 25.0))
     dt_target = 1.0 / max(fps, 1.0)
     horizon = int(
@@ -690,62 +1045,105 @@ def main() -> None:
         if args.temporal_ensemble_alpha is not None
         else control_cfg.get("temporal_ensemble_alpha", 0.0)
     )
-    max_episode_s = float(safety_cfg.get("max_episode_s", 300.0))
+    max_episode_s = float(args.seconds if args.seconds is not None else safety_cfg.get("max_episode_s", 300.0))
     max_steps = args.max_steps if args.max_steps > 0 else int(max_episode_s * fps)
 
-    if bool(control_cfg.get("binarize_gripper", False)):
-        raise ValueError("Gripper binarization MUST remain false for ReBot B601 RS (0~310.12 deg).")
+    max_cam_skew_ms = float(cams_cfg.get("max_camera_skew_ms", 45.0))
+    max_fb_skew_ms = float(cams_cfg.get("max_feedback_skew_ms", 60.0))
+    max_cam_age_ms = float(cams_cfg.get("max_camera_age_ms", 80.0))
+    pred_timeout_ms = float(cams_cfg.get("prediction_timeout_ms", 160.0))
 
     chunk_ctrl = ActionChunkController(
         chunk_size=policy.action_chunk_size,
         execution_horizon=horizon,
         temporal_ensemble_alpha=alpha,
     )
-    robot = create_robot_interface(deploy_cfg, dry_run=args.dry_run)
 
-    # Graceful shutdown on SIGINT / SIGTERM
-    stop_requested = False
-
-    def _handle_signal(signum: int, _frame: Any) -> None:
-        nonlocal stop_requested
-        logger.warning("Received signal %d; initiating safe stop...", signum)
-        stop_requested = True
-
-    signal.signal(signal.SIGINT, _handle_signal)
-    signal.signal(signal.SIGTERM, _handle_signal)
+    session_dir = _make_session_dir("dry_run" if args.dry_run else "mit", Path(args.log_dir))
+    (session_dir / "meta.json").write_text(
+        json.dumps(
+            {
+                "mode": "dry_run" if args.dry_run else "mit",
+                "checkpoint": str(ckpt_path),
+                "task_id": model_task_id,
+                "task_slug": task_slug,
+                "task_instruction": task_instr,
+                "fps": fps,
+                "horizon": horizon,
+                "temporal_ensemble_alpha": alpha,
+                "trial": bool(args.trial),
+                "urdf_sha256": robot.safety_guard.kinematics.sha256,
+            },
+            indent=2,
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    pred_log_f = (session_dir / "predictions.jsonl").open("w", encoding="utf-8")
 
     infer_latencies_ms: list[float] = []
-    loop_periods_ms: list[float] = []
     delta_clamp_count = 0
     limit_clamp_count = 0
+    hold_frames = 0
     replay_abs_errors: list[np.ndarray] = []
+    zero_reason = "completed"
+    step_idx = 0
 
+    gc_was_enabled = gc.isenabled()
     try:
         robot.connect()
         if replay_source is not None:
             replay_source.open()
         elif camera_source is not None:
             camera_source.open()
+            # Pre-loop GPU/CUDA warmup BEFORE enabling motors so step-0 never hits prediction_timeout_ms
+            warm_frames, _, _, _ = camera_source.read_synced_frames(timeout_s=1.0, require_new=False)
+            _, warm_ms = policy.predict_chunk_deg(
+                rgb_frames=warm_frames,
+                joint_state_deg=robot.initial_pose_deg,
+                task_id=model_task_id,
+            )
+            logger.info("Policy GPU warmup complete (%.1f ms).", warm_ms)
 
-        if not args.dry_run and not args.skip_move_to_initial:
-            if not robot.move_to_initial_pose():
-                raise RuntimeError("Failed to reach initial pose safely; aborting rollout.")
+        if not args.dry_run:
+            staged = robot.stage_for_policy(
+                skip_move_to_initial=args.skip_move_to_initial,
+                should_stop=lambda: interrupt_count >= 1 or immediate_disable,
+            )
+            if not staged:
+                zero_reason = "startup_cancelled"
+                return
+        else:
+            robot.stage_for_policy(skip_move_to_initial=True)
 
         logger.info(
-            "Starting %s closed-loop rollout: fps=%.1fHz, horizon=%d, temporal_ensemble_alpha=%.3f, max_steps=%d",
-            "DRY-RUN" if args.dry_run else "REAL-ROBOT",
+            "Starting %s closed-loop rollout: fps=%.1fHz, horizon=%d, alpha=%.3f, max_steps=%d, log=%s",
+            "DRY-RUN" if args.dry_run else "REAL-ROBOT MIT",
             fps,
             horizon,
             alpha,
             max_steps,
+            session_dir,
         )
 
+        # Defer cyclic GC during active MIT loop to prevent latency spikes
+        if not args.dry_run:
+            gc.disable()
+
         prev_tick = time.perf_counter()
-        step_idx = 0
-        while not stop_requested and step_idx < max_steps:
+        last_show_s = 0.0
+        consecutive_sync_faults = 0
+        max_consecutive_sync_faults = 5
+        while interrupt_count == 0 and not immediate_disable and step_idx < max_steps:
             tick_start = time.perf_counter()
+            dt_actual = max(1e-3, min(tick_start - prev_tick, 0.05))
+            prev_tick = tick_start
 
             gt_action: np.ndarray | None = None
+            cam_skew_ms = 0.0
+            fb_skew_ms = 0.0
+            cam_age_ms = 0.0
+
             if replay_source is not None:
                 step_data = replay_source.read_step()
                 if step_data is None:
@@ -754,10 +1152,74 @@ def main() -> None:
                 rgb_frames, state_deg, gt_action = step_data
                 if isinstance(robot, MockReBotRSInterface):
                     robot.set_simulated_state_deg(state_deg)
+                fb = robot.get_feedback_sample(preparing=False, validate_limits=False)
             else:
                 assert camera_source is not None
-                rgb_frames = camera_source.read_rgb_frames()
-                state_deg = robot.get_joint_positions_deg()
+                fb = robot.get_feedback_sample(preparing=False, validate_limits=not args.dry_run)
+                state_deg = fb.positions_deg
+
+                # If already latched in MIT HOLD, keep holding & checking telemetry (no auto-recovery)
+                if robot.mit_hold_active:
+                    robot.hold_current_pose()
+                    hold_frames += 1
+                    step_idx += 1
+                    if args.show:
+                        if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
+                            interrupt_count = max(interrupt_count, 1)
+                    if args.log_interval > 0 and step_idx % args.log_interval == 0:
+                        logger.warning(
+                            "Step %4d | MIT HOLD (%s) — press Ctrl+C to smoothly return to zero.",
+                            step_idx,
+                            robot.mit_hold_reason,
+                        )
+                    time.sleep(max(0.0, dt_target - (time.perf_counter() - tick_start)))
+                    continue
+
+                try:
+                    rgb_frames, oldest_cam_ns, cam_skew_ms, cam_age_ms = camera_source.read_synced_frames(
+                        timeout_s=pred_timeout_ms / 1000.0,
+                        require_new=not args.dry_run,
+                    )
+                except (TimeoutError, RuntimeError) as exc:
+                    consecutive_sync_faults += 1
+                    robot.hold_current_pose()
+                    hold_frames += 1
+                    if consecutive_sync_faults >= max_consecutive_sync_faults:
+                        robot.enter_mit_hold(f"Persistent camera timeout/error: {exc}")
+                    else:
+                        logger.warning(
+                            "Transient camera timeout (%d/%d): %s — holding pose for 1 tick.",
+                            consecutive_sync_faults,
+                            max_consecutive_sync_faults,
+                            exc,
+                        )
+                    time.sleep(max(0.0, dt_target - (time.perf_counter() - tick_start)))
+                    continue
+
+                fb_skew_ms = abs(fb.midpoint_ns - oldest_cam_ns) / 1e6
+
+                if not args.dry_run:
+                    if cam_skew_ms > max_cam_skew_ms or cam_age_ms > max_cam_age_ms or fb_skew_ms > max_fb_skew_ms:
+                        consecutive_sync_faults += 1
+                        robot.hold_current_pose()
+                        hold_frames += 1
+                        if consecutive_sync_faults >= max_consecutive_sync_faults:
+                            robot.enter_mit_hold(
+                                f"Persistent sync/freshness violation "
+                                f"(cam_skew={cam_skew_ms:.1f}ms, cam_age={cam_age_ms:.1f}ms, fb_skew={fb_skew_ms:.1f}ms)"
+                            )
+                        else:
+                            logger.warning(
+                                "Transient sync jitter (%d/%d: cam_skew=%.1fms, cam_age=%.1fms, fb_skew=%.1fms) — holding 1 tick.",
+                                consecutive_sync_faults,
+                                max_consecutive_sync_faults,
+                                cam_skew_ms,
+                                cam_age_ms,
+                                fb_skew_ms,
+                            )
+                        time.sleep(max(0.0, dt_target - (time.perf_counter() - tick_start)))
+                        continue
+                consecutive_sync_faults = 0
 
             if chunk_ctrl.needs_inference():
                 pred_chunk_deg, latency_ms = policy.predict_chunk_deg(
@@ -766,90 +1228,230 @@ def main() -> None:
                     task_id=model_task_id,
                 )
                 infer_latencies_ms.append(latency_ms)
+                if not args.dry_run and latency_ms > pred_timeout_ms:
+                    robot.enter_mit_hold(
+                        f"Inference latency {latency_ms:.1f} ms exceeded {pred_timeout_ms:.1f} ms"
+                    )
+                    hold_frames += 1
+                    continue
                 chunk_ctrl.push_chunk(step_idx, pred_chunk_deg)
 
             target_deg = chunk_ctrl.pop_action(step_idx)
-            report = robot.send_joint_target_deg(target_deg, current_state_deg=state_deg)
+            report, block_reason = robot.send_policy_target_deg(
+                target_deg, current_state_deg=state_deg, dt_s=dt_actual
+            )
 
-            if np.any(report.delta_clamped_mask):
-                delta_clamp_count += 1
-            if np.any(report.limit_clamped_mask):
-                limit_clamp_count += 1
-            if gt_action is not None:
-                replay_abs_errors.append(np.abs(report.raw_target_deg - gt_action))
+            if report is None:
+                hold_frames += 1
+            else:
+                if np.any(report.delta_clamped_mask):
+                    delta_clamp_count += 1
+                if np.any(report.limit_clamped_mask):
+                    limit_clamp_count += 1
+                if gt_action is not None:
+                    replay_abs_errors.append(np.abs(report.raw_target_deg - gt_action))
+
+            pred_log_f.write(
+                json.dumps(
+                    {
+                        "step": step_idx,
+                        "measured_deg": np.round(state_deg, 3).tolist(),
+                        "raw_target_deg": np.round(target_deg, 3).tolist(),
+                        "sent_deg": None if report is None else np.round(report.clamped_target_deg, 3).tolist(),
+                        "blocked": block_reason,
+                        "cam_skew_ms": round(cam_skew_ms, 2),
+                        "fb_skew_ms": round(fb_skew_ms, 2),
+                        "can_span_ms": round(fb.span_ms, 2),
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
 
             step_idx += 1
-
-            # Periodic diagnostics
             if args.log_interval > 0 and step_idx % args.log_interval == 0:
                 recent_lat = infer_latencies_ms[-1] if infer_latencies_ms else 0.0
+                meas_r = [round(float(x), 1) for x in state_deg]
+                pred_r = [round(float(x), 1) for x in target_deg]
+                sent_r = (
+                    [round(float(x), 1) for x in report.clamped_target_deg]
+                    if report is not None
+                    else meas_r
+                )
+                tcp_str = (
+                    f"[{report.tcp_m[0]*1000:.0f},{report.tcp_m[1]*1000:.0f},{report.tcp_m[2]*1000:.0f}]mm"
+                    if report is not None and report.tcp_m is not None
+                    else "n/a"
+                )
+                arm_diff = float(np.max(np.abs(target_deg[:6] - state_deg[:6])))
                 logger.info(
-                    "Step %4d | infer=%.1fms | gripper=%.1f deg | delta_clamps=%d | limit_clamps=%d",
+                    "Step %4d | infer=%4.1fms | tcp=%s | max_arm_diff=%4.1f° | hold=%d\n"
+                    "  meas=%s\n"
+                    "  pred=%s\n"
+                    "  sent=%s",
                     step_idx,
                     recent_lat,
-                    float(report.clamped_target_deg[6]),
-                    delta_clamp_count,
-                    limit_clamp_count,
+                    tcp_str,
+                    arm_diff,
+                    hold_frames,
+                    meas_r,
+                    pred_r,
+                    sent_r,
                 )
 
-            # Enforce 25Hz pacing (skip sleeping during fast HDF5 offline replay)
+            if args.show and rgb_frames is not None:
+                now_show_s = time.monotonic()
+                if now_show_s - last_show_s >= 0.08 or robot.mit_hold_active:
+                    st = "MIT HOLD (Ctrl+C/Q -> zero)" if robot.mit_hold_active else f"MIT step={step_idx}"
+                    vis = _compose_dual_preview(rgb_frames, cam_skew_ms, status_text=st)
+                    cv2.imshow("ReBot RS Dual Camera (Q=return-to-zero)", cv2.cvtColor(vis, cv2.COLOR_RGB2BGR))
+                    key = cv2.waitKey(1) & 0xFF
+                    if key in (ord("q"), 27):
+                        logger.warning("Pressed Q/Esc in preview window: initiating smooth return-to-zero...")
+                        interrupt_count = max(interrupt_count, 1)
+                    last_show_s = now_show_s
+
             if replay_source is None:
-                elapsed = time.perf_counter() - tick_start
-                sleep_s = dt_target - elapsed
+                sleep_s = dt_target - (time.perf_counter() - tick_start)
                 if sleep_s > 0.0:
                     time.sleep(sleep_s)
 
-            now = time.perf_counter()
-            loop_periods_ms.append((now - prev_tick) * 1000.0)
-            prev_tick = now
-
-    except Exception as exc:
-        logger.exception("Unhandled error in inference loop: %s", exc)
-        robot.emergency_stop(reason=f"Exception in inference loop: {exc}")
-        raise
+        if interrupt_count >= 1:
+            zero_reason = "ctrl_c"
+    except HardwareFault as exc:
+        logger.critical("HARDWARE FAULT during rollout (E-STOP active): %s", exc)
+        zero_reason = f"hardware_fault: {exc}"
     finally:
+        if gc_was_enabled:
+            gc.enable()
+        pred_log_f.close()
         if replay_source is not None:
             replay_source.close()
         if camera_source is not None:
             camera_source.close()
-        robot.disconnect()
+        if args.show:
+            cv2.destroyAllWindows()
 
-    # Final summary
-    logger.info("=" * 68)
-    logger.info("Rollout Summary (%s)", "DRY-RUN" if args.dry_run else "REAL-ROBOT")
-    logger.info("  Task: %d (%s)", model_task_id, task_slug)
-    logger.info("  Executed steps: %d", len(loop_periods_ms))
-    if infer_latencies_ms:
-        lat_arr = np.asarray(infer_latencies_ms, dtype=np.float64)
-        logger.info(
-            "  Inference latency (N=%d): mean=%.2f ms | p95=%.2f ms | max=%.2f ms",
-            len(lat_arr),
-            float(np.mean(lat_arr)),
-            float(np.percentile(lat_arr, 95)),
-            float(np.max(lat_arr)),
+        robot.disconnect(
+            return_to_zero=not immediate_disable and not robot.estop_active,
+            should_stop=lambda: immediate_disable,
         )
-    if loop_periods_ms:
-        per_arr = np.asarray(loop_periods_ms, dtype=np.float64)
-        mean_hz = 1000.0 / max(float(np.mean(per_arr)), 1e-6)
-        logger.info("  Loop period: mean=%.2f ms (%.1f Hz)", float(np.mean(per_arr)), mean_hz)
-    logger.info(
-        "  Safety clamps triggered: delta_clamps=%d | joint_limit_clamps=%d",
-        delta_clamp_count,
-        limit_clamp_count,
+
+        summary: dict[str, Any] = {
+            "steps": step_idx,
+            "zero_reason": zero_reason,
+            "estop_active": robot.estop_active,
+            "mit_hold_active": robot.mit_hold_active,
+            "mit_hold_reason": robot.mit_hold_reason,
+            "hold_frames": hold_frames,
+            "delta_clamp_count": delta_clamp_count,
+            "limit_clamp_count": limit_clamp_count,
+            "infer_p50_ms": float(np.percentile(infer_latencies_ms, 50)) if infer_latencies_ms else None,
+            "infer_p95_ms": float(np.percentile(infer_latencies_ms, 95)) if infer_latencies_ms else None,
+        }
+        if replay_abs_errors:
+            err_mat = np.stack(replay_abs_errors, axis=0)
+            summary["replay_mae_deg"] = {
+                name: round(float(np.mean(err_mat[:, i])), 3) for i, name in enumerate(JOINT_NAMES)
+            }
+            logger.info("HDF5 replay MAE (deg): %s", summary["replay_mae_deg"])
+        (session_dir / "summary.json").write_text(
+            json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        logger.info("Session finished (%s) | summary saved to %s", zero_reason, session_dir / "summary.json")
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Seeed Studio ReBot B601 RS 25Hz Real-Robot Inference & Safety Suite (Roll-JEPA)."
     )
-    if replay_abs_errors:
-        err_mat = np.stack(replay_abs_errors, axis=0)  # (N, 7)
-        per_joint_mae = np.mean(err_mat, axis=0)
-        arm_mae = float(np.mean(per_joint_mae[:6]))
-        grip_mae = float(per_joint_mae[6])
-        logger.info(
-            "  HDF5 Replay Open-Loop MAE: arm6=%.2f deg | gripper=%.2f deg",
-            arm_mae,
-            grip_mae,
-        )
-        for j_name, j_mae in zip(JOINT_NAMES, per_joint_mae):
-            logger.info("    - %-14s: %.2f deg", j_name, float(j_mae))
-    logger.info("=" * 68)
+    parser.add_argument(
+        "--mode",
+        type=str,
+        choices=("selftest", "camera", "preview", "mit"),
+        default="mit",
+        help="Execution mode: selftest | camera | preview (read-only CAN) | mit (real/dry-run rollout).",
+    )
+    parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=None,
+        help="Path to trained Roll-JEPA checkpoint_epoch_*.pt",
+    )
+    parser.add_argument(
+        "--deploy_config",
+        type=Path,
+        default=DEPLOY_DIR / "config_rebot_rs.yaml",
+        help="Path to ReBot RS deployment YAML config.",
+    )
+    parser.add_argument("--policy_config", type=Path, default=None)
+    parser.add_argument("--task_mapping", type=Path, default=None)
+    parser.add_argument("--norm_stats", type=Path, default=None)
+    parser.add_argument(
+        "--task",
+        type=str,
+        default=None,
+        help="Task ID (0~19), task_slug, English instruction, or Chinese instruction.",
+    )
+    parser.add_argument("--main_camera", type=str, default=None, help="Override main camera device path.")
+    parser.add_argument("--wrist_camera", type=str, default=None, help="Override wrist camera device path.")
+    parser.add_argument(
+        "--workspace",
+        type=float,
+        nargs=6,
+        metavar=("XMIN", "XMAX", "YMIN", "YMAX", "ZMIN", "ZMAX"),
+        default=None,
+        help="Optional tighter TCP workspace bounds in meters (only intersects, never loosens).",
+    )
+    parser.add_argument(
+        "--trial",
+        action="store_true",
+        help="Enable conservative trial excursion caps (5 deg arm / 30 mm TCP / 5 mm/step).",
+    )
+    parser.add_argument(
+        "--initial_only",
+        action="store_true",
+        help="In --mode mit, only run home -> initial_q -> hold -> return_to_zero -> disable (no model/cameras).",
+    )
+    parser.add_argument(
+        "--no_require_calibration",
+        action="store_true",
+        help="Bypass calibration file presence check (use ONLY after manually verifying physical zeros).",
+    )
+    parser.add_argument("--dry_run", action="store_true", help="Run without physical CAN hardware.")
+    parser.add_argument("--replay_hdf5", type=Path, default=None)
+    parser.add_argument("--max_steps", type=int, default=0)
+    parser.add_argument("--seconds", type=float, default=None, help="Duration in seconds for camera/preview/initial_only/mit.")
+    parser.add_argument("--fps", type=float, default=None)
+    parser.add_argument("--action_horizon", type=int, default=None)
+    parser.add_argument("--temporal_ensemble_alpha", type=float, default=None)
+    parser.add_argument("--skip_move_to_initial", action="store_true")
+    parser.add_argument("--device", type=str, default=None)
+    parser.add_argument("--log_interval", type=int, default=25)
+    parser.add_argument("--log_dir", type=Path, default=REPO_ROOT / "logs")
+    parser.add_argument("--save_image", type=Path, default=REPO_ROOT / "logs" / "camera_check.jpg")
+    parser.add_argument("--show", action="store_true", help="Show live MAIN | WRIST OpenCV window in camera/preview/mit modes.")
+    return parser
+
+
+def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+    args = build_arg_parser().parse_args()
+    deploy_cfg = OmegaConf.to_container(OmegaConf.load(args.deploy_config), resolve=True)
+    assert isinstance(deploy_cfg, dict)
+    _apply_cli_overrides(args, deploy_cfg)
+
+    if args.mode == "selftest":
+        run_selftest(args, deploy_cfg)
+    elif args.mode == "camera":
+        run_camera_check(args, deploy_cfg)
+    elif args.mode == "preview":
+        run_preview(args, deploy_cfg)
+    else:
+        run_mit_or_dry_run(args, deploy_cfg)
 
 
 if __name__ == "__main__":

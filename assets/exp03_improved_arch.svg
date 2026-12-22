@@ -1,0 +1,159 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="780" viewBox="0 0 1240 780" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+    </marker>
+  </defs>
+
+  <rect width="1240" height="780" fill="#0f172a"/>
+  <text x="28" y="38" fill="#f8fafc" font-size="22" font-weight="bold">Roll-JEPA Exp 03 改进整合框架（双目解耦 + 空间坐标 + 抗本体捷径 + 25Hz 真机闭环）</text>
+  <text x="28" y="62" fill="#94a3b8" font-size="13">蓝色 = 输入/真机接口  |  绿色 = Exp 03 核心新增改进  |  紫色 = 仅训练保留（推理丢弃）  |  橙色 = 25Hz 真机安全保护层</text>
+
+  <!-- Section 1: Inputs -->
+  <rect x="20" y="82" width="245" height="435" rx="12" fill="#1e293b" stroke="#334155"/>
+  <text x="36" y="108" fill="#38bdf8" font-size="15" font-weight="bold">1. 多模态输入（25 Hz）</text>
+
+  <rect x="36" y="124" width="213" height="76" rx="8" fill="#0f172a" stroke="#38bdf8"/>
+  <text x="48" y="148" fill="#e0f2fe" font-size="13" font-weight="bold">MAIN 全局相机 (224×224)</text>
+  <text x="48" y="168" fill="#94a3b8" font-size="11.5">训练: 轻度 Affine + ColorJitter</text>
+  <text x="48" y="186" fill="#34d399" font-size="11.5" font-weight="bold">★ 20~30% 概率整帧遮蔽/模糊</text>
+
+  <rect x="36" y="216" width="213" height="76" rx="8" fill="#0f172a" stroke="#34d399" stroke-width="1.8"/>
+  <text x="48" y="240" fill="#a7f3d0" font-size="13" font-weight="bold">WRIST 腕部相机 (224×224)</text>
+  <text x="48" y="260" fill="#94a3b8" font-size="11.5">训练: 始终清晰保留，不遮蔽</text>
+  <text x="48" y="278" fill="#34d399" font-size="11.5" font-weight="bold">★ 主导最后 2cm 对齐与合爪</text>
+
+  <rect x="36" y="308" width="213" height="84" rx="8" fill="#0f172a" stroke="#fbbf24" stroke-width="1.5"/>
+  <text x="48" y="332" fill="#fef3c7" font-size="13" font-weight="bold">7D 本体关节角 proprio</text>
+  <text x="48" y="352" fill="#fbbf24" font-size="11.5" font-weight="bold">★ 训练注入噪声: 臂±2~3° 爪±5°</text>
+  <text x="48" y="370" fill="#fbbf24" font-size="11.5" font-weight="bold">★ 15~20% 概率整向量置零</text>
+  <text x="48" y="386" fill="#94a3b8" font-size="11">打破 output ≈ proprio 捷径</text>
+
+  <rect x="36" y="408" width="213" height="58" rx="8" fill="#0f172a" stroke="#64748b"/>
+  <text x="48" y="432" fill="#e2e8f0" font-size="13" font-weight="bold">任务指令 Task ID (0~19)</text>
+  <text x="48" y="452" fill="#94a3b8" font-size="11.5">Embedding → 384D 任务向量</text>
+
+  <!-- Section 2: Decoupled Spatial Vision Encoders -->
+  <rect x="295" y="82" width="330" height="435" rx="12" fill="#1e293b" stroke="#10b981" stroke-width="1.5"/>
+  <text x="311" y="108" fill="#34d399" font-size="15" font-weight="bold">2. 独立双目空间视觉编码器 ★</text>
+
+  <!-- Main Encoder -->
+  <rect x="311" y="124" width="298" height="126" rx="8" fill="#064e3b" stroke="#10b981"/>
+  <text x="323" y="146" fill="#d1fae5" font-size="13" font-weight="bold">Encoder A · MAIN 独立 ResNet-18</text>
+  <text x="323" y="166" fill="#a7f3d0" font-size="11.5">• layer4 (512×7×7) + 2D SinCos 位置编码</text>
+  <text x="323" y="185" fill="#a7f3d0" font-size="11.5">• 旁路 1×1 Conv + SpatialSoftmax (64 kp → 128D)</text>
+  <text x="323" y="204" fill="#a7f3d0" font-size="11.5">• Transformer Adapter (query_num = 4)</text>
+  <text x="323" y="223" fill="#ffffff" font-size="11.5" font-weight="bold">→ 输出 MAIN 空间特征 + Camera ID Emb</text>
+
+  <!-- Wrist Encoder -->
+  <rect x="311" y="264" width="298" height="126" rx="8" fill="#064e3b" stroke="#34d399" stroke-width="1.8"/>
+  <text x="323" y="286" fill="#d1fae5" font-size="13" font-weight="bold">Encoder B · WRIST 独立 ResNet-18</text>
+  <text x="323" y="306" fill="#a7f3d0" font-size="11.5">• layer4 (512×7×7) + 2D SinCos 位置编码</text>
+  <text x="323" y="325" fill="#a7f3d0" font-size="11.5">• 旁路 1×1 Conv + SpatialSoftmax (64 kp → 128D)</text>
+  <text x="323" y="344" fill="#a7f3d0" font-size="11.5">• Transformer Adapter (query_num = 4)</text>
+  <text x="323" y="363" fill="#ffffff" font-size="11.5" font-weight="bold">→ 显式保留方块相对夹爪中心 (x, y) 偏移</text>
+
+  <!-- Cross-view Fusion -->
+  <rect x="311" y="404" width="298" height="96" rx="8" fill="#0f172a" stroke="#34d399"/>
+  <text x="323" y="428" fill="#34d399" font-size="13" font-weight="bold">跨视角融合（Cross-View Attention）</text>
+  <text x="323" y="449" fill="#cbd5e1" font-size="11.5">• MAIN 与 WRIST 空间 Token 交互对齐</text>
+  <text x="323" y="468" fill="#cbd5e1" font-size="11.5">• 输出统一双目视觉潜变量 z_t (768D)</text>
+  <text x="323" y="487" fill="#94a3b8" font-size="11">（推理与训练完全一致，延迟仍 &lt; 25 ms）</text>
+
+  <!-- Section 3: Policy Head & Training JEPA Branch -->
+  <rect x="655" y="82" width="300" height="435" rx="12" fill="#1e293b" stroke="#334155"/>
+  <text x="671" y="108" fill="#e2e8f0" font-size="15" font-weight="bold">3. 策略头与训练分支</text>
+
+  <!-- Action Head -->
+  <rect x="671" y="124" width="268" height="186" rx="8" fill="#064e3b" stroke="#34d399" stroke-width="1.6"/>
+  <text x="683" y="147" fill="#d1fae5" font-size="13" font-weight="bold">Delta 动作策略头 (Action MLP) ★</text>
+  <text x="683" y="168" fill="#cbd5e1" font-size="11.5">输入: [z_t, task_384, noisy_proprio_7]</text>
+  <text x="683" y="189" fill="#a7f3d0" font-size="11.5">• J1~J6 预测相对增量 Δq (16×6)</text>
+  <text x="683" y="208" fill="#a7f3d0" font-size="11.5">• J7 预测绝对夹爪角 q_grip (16×1)</text>
+  <text x="683" y="229" fill="#fde68a" font-size="11.5" font-weight="bold">★ 关键帧加权 Loss (2~3×):</text>
+  <text x="683" y="247" fill="#fde68a" font-size="11">  夹爪开合 |Δgrip|&gt;10° 样本加权</text>
+  <rect x="683" y="262" width="244" height="36" rx="6" fill="#0f172a" stroke="#38bdf8"/>
+  <text x="692" y="284" fill="#38bdf8" font-size="11.5" font-weight="bold">内部还原: abs_arm = s_t + Δq (7D deg)</text>
+
+  <!-- JEPA Predictor (Train Only) -->
+  <rect x="671" y="326" width="268" height="102" rx="8" fill="#2e1065" stroke="#a855f7" stroke-dasharray="5,4"/>
+  <text x="683" y="349" fill="#e9d5ff" font-size="13" font-weight="bold">4-Step BPTT JEPA 预测器（仅训练）</text>
+  <text x="683" y="370" fill="#d8b4fe" font-size="11.5">• z_t + 未来 4×4 步动作 → 预测 z_{t+16}</text>
+  <text x="683" y="390" fill="#d8b4fe" font-size="11.5">• 与 Target Encoder 对齐 MSE Loss</text>
+  <text x="683" y="410" fill="#c084fc" font-size="11">（真机部署时自动丢弃，不占推理耗时）</text>
+
+  <!-- Offline Gate -->
+  <rect x="671" y="442" width="268" height="62" rx="8" fill="#0f172a" stroke="#fbbf24"/>
+  <text x="683" y="463" fill="#fbbf24" font-size="12" font-weight="bold">★ 新增离线视觉敏感度门禁（上机前必过）</text>
+  <text x="683" y="482" fill="#e2e8f0" font-size="11">遮 wrist 爪变≥15° / 臂变≥4°；偏 proprio 不照抄</text>
+
+  <!-- Section 4: Real Robot Deployment (Unchanged!) -->
+  <rect x="985" y="82" width="235" height="435" rx="12" fill="#1e293b" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="1001" y="108" fill="#fbbf24" font-size="15" font-weight="bold">4. 25Hz 真机闭环（已调通）</text>
+
+  <rect x="1001" y="124" width="203" height="78" rx="8" fill="#0f172a" stroke="#38bdf8"/>
+  <text x="1011" y="147" fill="#e0f2fe" font-size="12.5" font-weight="bold">infer_rebot_rs.py</text>
+  <text x="1011" y="167" fill="#94a3b8" font-size="11">• 直接接收 7D 绝对角 (deg)</text>
+  <text x="1011" y="185" fill="#94a3b8" font-size="11">• 动作块队列 / 可选平滑融合</text>
+
+  <rect x="1001" y="218" width="203" height="118" rx="8" fill="#451a03" stroke="#f59e0b"/>
+  <text x="1011" y="240" fill="#fde68a" font-size="12.5" font-weight="bold">ReBotSafetyGuard</text>
+  <text x="1011" y="260" fill="#fef3c7" font-size="11">• URDF 限位交集 (J7: 0~320°)</text>
+  <text x="1011" y="278" fill="#fef3c7" font-size="11">• 速度/加速度/制动 + 防过冲</text>
+  <text x="1011" y="296" fill="#fef3c7" font-size="11">• TCP 工作空间 + 45mm/step</text>
+  <text x="1011" y="314" fill="#34d399" font-size="11" font-weight="bold">• 越界原地 MIT HOLD 不砸桌</text>
+
+  <rect x="1001" y="352" width="203" height="148" rx="8" fill="#0f172a" stroke="#64748b"/>
+  <text x="1011" y="374" fill="#f8fafc" font-size="12.5" font-weight="bold">rs_driver + B601 RS</text>
+  <text x="1011" y="394" fill="#cbd5e1" font-size="11">• SocketCAN can0 (9.2 ms)</text>
+  <text x="1011" y="412" fill="#cbd5e1" font-size="11">• Pinocchio 重力前馈 MIT</text>
+  <text x="1011" y="430" fill="#cbd5e1" font-size="11">• 1次 Ctrl+C 平滑回零失能</text>
+  <text x="1011" y="448" fill="#cbd5e1" font-size="11">• 2次 Ctrl+C 立即 E-STOP</text>
+  <text x="1011" y="472" fill="#34d399" font-size="11" font-weight="bold">✓ 零改动直接加载 Exp 03 权重</text>
+
+  <!-- Arrows -->
+  <line x1="249" y1="162" x2="308" y2="162" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="249" y1="254" x2="308" y2="310" stroke="#34d399" stroke-width="2.2" marker-end="url(#arrow-green)"/>
+  <line x1="460" y1="250" x2="460" y2="262" stroke="#94a3b8" stroke-width="1.5"/>
+  <line x1="460" y1="390" x2="460" y2="402" stroke="#34d399" stroke-width="2" marker-end="url(#arrow-green)"/>
+  <line x1="609" y1="452" x2="668" y2="220" stroke="#34d399" stroke-width="2.2" marker-end="url(#arrow-green)"/>
+  <line x1="609" y1="452" x2="668" y2="376" stroke="#94a3b8" stroke-width="1.6" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+  <line x1="249" y1="350" x2="668" y2="195" stroke="#fbbf24" stroke-width="1.8" stroke-dasharray="5,3" marker-end="url(#arrow-amber)"/>
+  <line x1="939" y1="280" x2="998" y2="165" stroke="#34d399" stroke-width="2.2" marker-end="url(#arrow-green)"/>
+  <line x1="1102" y1="202" x2="1102" y2="216" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+  <line x1="1102" y1="336" x2="1102" y2="350" stroke="#94a3b8" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Bottom Feedback Loop Bar -->
+  <rect x="20" y="540" width="1200" height="216" rx="12" fill="#1e293b" stroke="#334155"/>
+  <text x="40" y="568" fill="#f8fafc" font-size="16" font-weight="bold">端到端改动边界一览（训练侧改模型，部署侧零破坏兼容）</text>
+
+  <rect x="40" y="584" width="370" height="152" rx="8" fill="#0f172a" stroke="#10b981"/>
+  <text x="56" y="608" fill="#34d399" font-size="13.5" font-weight="bold">A. 视觉层（models/vision_encoder.py）</text>
+  <text x="56" y="632" fill="#cbd5e1" font-size="12">1. layer4 输出加 2D SinCos 位置编码</text>
+  <text x="56" y="654" fill="#cbd5e1" font-size="12">2. 加 SpatialSoftmax (64 keypoints) 显式留坐标</text>
+  <text x="56" y="676" fill="#cbd5e1" font-size="12">3. Adapter query_num: 1 → 4</text>
+  <text x="56" y="698" fill="#cbd5e1" font-size="12">4. main / wrist 拆分独立 ResNet-18 编码器</text>
+  <text x="56" y="720" fill="#94a3b8" font-size="11">目的：让腕部画面精确编码“方块离夹爪中心差几像素”</text>
+
+  <rect x="435" y="584" width="370" height="152" rx="8" fill="#0f172a" stroke="#fbbf24"/>
+  <text x="451" y="608" fill="#fbbf24" font-size="13.5" font-weight="bold">B. 策略与训练层（policy.py / train_roll_jepa.py）</text>
+  <text x="451" y="632" fill="#cbd5e1" font-size="12">1. J1~J6 预测相对增量 Δq，J7 仍预测绝对角</text>
+  <text x="451" y="654" fill="#cbd5e1" font-size="12">2. 输入 proprio 加噪 (±2~3°) + 15~20% 置零</text>
+  <text x="451" y="676" fill="#cbd5e1" font-size="12">3. 训练 20~30% 概率遮蔽 main，逼模型看 wrist</text>
+  <text x="451" y="698" fill="#cbd5e1" font-size="12">4. 夹爪开合关键帧 (|Δgrip|&gt;10°) 2~3× Loss 加权</text>
+  <text x="451" y="720" fill="#94a3b8" font-size="11">目的：打断“照抄当前关节角”捷径，果断下压合爪</text>
+
+  <rect x="830" y="584" width="370" height="152" rx="8" fill="#0f172a" stroke="#38bdf8"/>
+  <text x="846" y="608" fill="#38bdf8" font-size="13.5" font-weight="bold">C. 真机部署层（rebot_rs_deploy/ 已就绪）</text>
+  <text x="846" y="632" fill="#cbd5e1" font-size="12">1. policy.py 内部还原 abs_arm = s_t + Δq</text>
+  <text x="846" y="654" fill="#cbd5e1" font-size="12">2. checkpoint 内置 stats buffer，免 data/ 独立跑</text>
+  <text x="846" y="676" fill="#cbd5e1" font-size="12">3. 复用已验证的 25Hz MIT + 重力前馈 + 防掉臂</text>
+  <text x="846" y="698" fill="#cbd5e1" font-size="12">4. 上机前先跑离线视觉敏感度门禁自动验收</text>
+  <text x="846" y="720" fill="#34d399" font-size="11" font-weight="bold">目的：Exp 03 训完换个 --checkpoint 路径直接上真机</text>
+</svg>
