@@ -25,11 +25,18 @@
 
 ---
 
-## 2. 🧠 训练双目框架
+## 2. 🧠 网络架构（Exp 03 双目独立编码 + SpatialSoftmax + 抗捷径）
 
-双目共享同一套预训练 ResNet-18 + 3 层 Adapter（输出 `768D`），训练时经 4 步 BPTT 预测器对齐未来潜变量，**推理时丢弃预测器**。
+`main` 与 `wrist` 采用**两套独立视觉编码器**（ResNet-18 + 2D SinCos 位置编码 + 64 通道 SpatialSoftmax + 4-Query Adapter）经跨视角 Self-Attention 输出 `768D` 潜变量；前 6 维臂关节预测相对增量 `Δq`（内部自动还原为绝对角）、第 7 维夹爪保持绝对角，训练时经 4 步 BPTT 对齐未来潜变量，**推理时丢弃预测器（9.5 ms）**。
 
-![双目 Roll-JEPA 训练架构](assets/dual_cam_training_arch.svg)
+![Exp 03 双目网络架构](assets/exp03_network_arch.svg)
+
+<details>
+<summary>查看 Exp 01 / Exp 02 基础共享编码器训练架构图</summary>
+
+![双目 Roll-JEPA 基础训练架构](assets/dual_cam_training_arch.svg)
+
+</details>
 
 ---
 
