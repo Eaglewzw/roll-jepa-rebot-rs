@@ -1,0 +1,109 @@
+<mujoco model="rebot_b601_rs_official_block_stacking">
+  <!-- Contact model is shared by both camera profiles. The Python renderer
+       projects training-scene textures onto the static parts of these views. -->
+  <include file="official_rs/mjcf/rs_arm.xml"/>
+  <compiler angle="radian" meshdir="official_rs/meshes" texturedir="."/>
+
+  <option timestep="0.002" iterations="80" solver="Newton" integrator="Euler" gravity="0 0 -9.81"/>
+
+  <contact>
+    <!-- Official adjacent-link collision exclusions from rs_grasp_scene.xml -->
+    <exclude body1="world" body2="link1"/>
+    <exclude body1="base_link" body2="link1"/>
+    <exclude body1="link1" body2="link2"/>
+    <exclude body1="link2" body2="link3"/>
+    <exclude body1="link2" body2="link5"/>
+    <exclude body1="link3" body2="link4"/>
+    <exclude body1="link3" body2="link5"/>
+    <exclude body1="link4" body2="link5"/>
+    <exclude body1="link5" body2="link6"/>
+    <exclude body1="gripper_left" body2="gripper_right"/>
+  </contact>
+
+  <visual>
+    <global offwidth="640" offheight="480"/>
+    <headlight diffuse="0.10 0.11 0.14" ambient="0.37 0.39 0.46" specular="0.20 0.22 0.25"/>
+    <rgba haze="0.84 0.88 0.90 1"/>
+  </visual>
+
+  <asset>
+    <!-- Matte oak wood tabletop sampled from real episode_000000 -->
+    <texture name="tex_wood" type="2d" file="textures/wood_table.png"/>
+    <material name="mat_table" texture="tex_wood" texrepeat="1 1" specular="0.02" shininess="0.05" reflectance="0.0"/>
+
+    <!-- Background window sill, dark aluminum mullions/louvers, and soft outdoor daylight -->
+    <material name="mat_white_board" rgba="0.78 0.81 0.84 1" specular="0.02" shininess="0.04"/>
+    <material name="mat_window_frame" rgba="0.14 0.16 0.18 1" specular="0.10" shininess="0.15"/>
+    <texture name="tex_outdoor" type="2d" builtin="gradient" rgb1="0.86 0.91 0.94" rgb2="0.58 0.67 0.52" width="256" height="256"/>
+    <material name="mat_outdoor" texture="tex_outdoor" emission="0.30" specular="0.0"/>
+
+    <!-- Block colors (dynamically updated via mjModel.geom_rgba) -->
+    <material name="mat_src_block" rgba="0.180 0.769 0.902 1" specular="0.08" shininess="0.15"/>
+    <material name="mat_tgt_block" rgba="0.098 0.722 0.541 1" specular="0.08" shininess="0.15"/>
+  </asset>
+
+  <worldbody>
+    <!-- Broad skylight and a cooler rim from the window. Soft contact shadows
+         are evaluated on the table plane in the camera renderer. -->
+    <light name="light_top" pos="0.28 0.28 1.50" dir="-0.1 -0.1 -1" type="directional"
+           diffuse="0.48 0.48 0.45" specular="0.33 0.35 0.38" castshadow="false"/>
+    <light name="light_window" pos="1.10 0.28 0.60" dir="-0.93 0.1 -0.35" type="directional"
+           diffuse="0.22 0.24 0.30" specular="0.45 0.47 0.54" castshadow="false"/>
+
+    <!-- Outdoor daylight backdrop & lower ground -->
+    <geom name="outdoor_backdrop" type="box" pos="1.15 0.29 0.20" size="0.02 1.80 1.40" material="mat_outdoor" contype="0" conaffinity="0"/>
+    <geom name="outdoor_ground" type="plane" pos="0.60 0.29 -0.70" size="3.0 3.0 0.1" material="mat_outdoor" contype="0" conaffinity="0"/>
+
+    <!-- Matte oak wood tabletop: top surface strictly at z = 0.015 m (aligned to 0.5mm with real grasp tcp_z=0.033m) -->
+    <body name="table" pos="0.18 0.29 -0.005">
+      <geom name="table_top" type="box" size="0.38 0.95 0.02" material="mat_table"
+            friction="1.6 0.02 0.002" solref="0.003 1" solimp="0.98 0.995 0.0005"/>
+    </body>
+
+    <!-- White window sill board centered behind the far edge (x = 0.56) -->
+    <geom name="window_white_board" type="box" pos="0.625 0.158 0.009" size="0.065 0.123 0.008" material="mat_white_board" contype="0" conaffinity="0"/>
+
+    <!-- Dark metallic window mullions & horizontal safety louvers -->
+    <geom name="win_mullion_l" type="box" pos="0.84 0.54 0.25" size="0.018 0.020 0.65" material="mat_window_frame" contype="0" conaffinity="0"/>
+    <geom name="win_mullion_r" type="box" pos="0.84 0.10 0.25" size="0.018 0.020 0.65" material="mat_window_frame" contype="0" conaffinity="0"/>
+    <geom name="win_bar_1" type="box" pos="0.82 0.29 -0.01" size="0.016 1.10 0.016" material="mat_window_frame" contype="0" conaffinity="0"/>
+    <geom name="win_bar_2" type="box" pos="0.82 0.29 0.09" size="0.016 1.10 0.016" material="mat_window_frame" contype="0" conaffinity="0"/>
+    <geom name="win_bar_3" type="box" pos="0.82 0.29 0.19" size="0.016 1.10 0.016" material="mat_window_frame" contype="0" conaffinity="0"/>
+    <geom name="win_bar_4" type="box" pos="0.82 0.29 0.30" size="0.016 1.10 0.018" material="mat_window_frame" contype="0" conaffinity="0"/>
+    <geom name="win_bar_5" type="box" pos="0.82 0.29 0.43" size="0.016 1.10 0.020" material="mat_window_frame" contype="0" conaffinity="0"/>
+
+    <!-- Static left-arm visual placeholder using official RS STL meshes (placed at left edge y = 0.59) -->
+    <body name="left_arm_static" pos="0.0 0.59 0.0">
+      <geom type="mesh" mesh="base_link" material="rs_base_black_mat" group="1" contype="0" conaffinity="0"/>
+      <body pos="0.27 -0.02 0.24" quat="1 0 0 0">
+        <geom type="mesh" mesh="pla7_green" material="rs_seeed_green_mat" group="1" contype="0" conaffinity="0"/>
+        <geom type="mesh" mesh="cnc7" material="rs_anodized_silver_mat" group="1" contype="0" conaffinity="0"/>
+        <geom type="mesh" mesh="motor_7" material="rs_motor_black_mat" group="1" contype="0" conaffinity="0"/>
+        <geom type="mesh" mesh="pla_left" pos="-0.0419 -0.0001 0" quat="0.5 0.5 -0.5 0.5" material="rs_pla_black_mat" group="1" contype="0" conaffinity="0"/>
+        <geom type="mesh" mesh="pla_right" pos="-0.0419 0.0001 0" quat="0.5 -0.5 -0.5 -0.5" material="rs_pla_black_mat" group="1" contype="0" conaffinity="0"/>
+      </body>
+    </body>
+
+    <!-- Approximate pinhole fits for the two training sessions. -->
+    <camera name="main" pos="0.03260 0.31143 0.72498"
+            quat="0.62811640 0.15489939 -0.16225038 -0.74508441" fovy="46.49642"/>
+    <camera name="main_late" pos="0.02296 0.25419 0.65842"
+            quat="0.66054755 0.19520602 -0.18337376 -0.70138835" fovy="56.49691"/>
+
+    <!-- ==================== Interactive 3.5cm Colored Blocks ==================== -->
+    <!-- Tabletop z=0.015m + half-size 0.0175m -> center z=0.0325m (matches real grasp tcp_z=0.0330m to 0.5mm!) -->
+    <body name="src_block" pos="0.408 0.175 0.0325">
+      <freejoint name="src_block_free"/>
+      <inertial pos="0 0 0" mass="0.045" diaginertia="1.0e-05 1.0e-05 1.0e-05"/>
+      <geom name="src_block_geom" type="box" size="0.0175 0.0175 0.0175" material="mat_src_block"
+            friction="2.5 0.05 0.01" solref="0.002 1" solimp="0.98 0.995 0.0005"/>
+    </body>
+
+    <body name="tgt_block" pos="0.270 0.288 0.0325">
+      <freejoint name="tgt_block_free"/>
+      <inertial pos="0 0 0" mass="0.055" diaginertia="1.2e-05 1.2e-05 1.2e-05"/>
+      <geom name="tgt_block_geom" type="box" size="0.0175 0.0175 0.0175" material="mat_tgt_block"
+            friction="2.5 0.05 0.01" solref="0.002 1" solimp="0.98 0.995 0.0005"/>
+    </body>
+  </worldbody>
+</mujoco>

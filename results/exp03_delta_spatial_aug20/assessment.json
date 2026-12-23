@@ -1,7 +1,7 @@
 {
-  "generated_at_utc": "2026-12-22T11:45:14.035752+00:00",
+  "generated_at_utc": "2026-12-22T16:47:14.469705+00:00",
   "feasible": false,
-  "status": "OVERFITTING",
+  "status": "DUAL_GATE_FAILED",
   "dual_gate_enabled": true,
   "thresholds": {
     "arm_mae_deg": 2.5,
@@ -17,14 +17,14 @@
     "last_epoch": 5,
     "unfreeze_epoch": 2,
     "has_nan_or_inf": false,
-    "initial_loss": 2.412632,
-    "final_loss": 0.028762,
-    "convergence_drop_ratio": 0.9880785797419582,
-    "min_epoch_mean_loss": 0.029483,
+    "initial_loss": 2.408445,
+    "final_loss": 0.030922,
+    "convergence_drop_ratio": 0.9871610105275396,
+    "min_epoch_mean_loss": 0.030736,
     "best_loss_epoch": 5,
-    "final_action_loss": 0.01307,
-    "final_next_action_loss": 0.015651,
-    "final_future_feature_loss": 4.1e-05,
+    "final_action_loss": 0.01528,
+    "final_next_action_loss": 0.015584,
+    "final_future_feature_loss": 5.8e-05,
     "loss_still_decreasing": true
   },
   "jepa_collapse_check": {
@@ -40,41 +40,42 @@
       4,
       5
     ],
-    "best_epoch": 3,
-    "best_arm_mae_deg": 2.4769795919663418,
-    "best_step0_arm_mae_deg": 1.879309811059894,
-    "best_full16_arm_mae_deg": 3.1789626639204283,
-    "best_gripper_mae_deg": 5.5149941768513955,
-    "best_gripper_mae_pct_of_310_12deg": 1.78,
-    "best_step0_gripper_mae_deg": 3.4165424182571953,
-    "best_step0_gripper_mae_pct_of_310_12deg": 1.1,
-    "best_val_total_loss": 0.12260053808242818,
-    "best_overall_mae_deg": 2.9109816755213496,
+    "best_epoch": 1,
+    "best_arm_mae_deg": 1.2433883522874196,
+    "best_step0_arm_mae_deg": 0.501385222395693,
+    "best_full16_arm_mae_deg": 2.05986374032909,
+    "best_gripper_mae_deg": 7.960372468469488,
+    "best_gripper_mae_pct_of_310_12deg": 2.57,
+    "best_step0_gripper_mae_deg": 5.881292566328544,
+    "best_step0_gripper_mae_pct_of_310_12deg": 1.9,
+    "best_val_total_loss": 0.09206800953818803,
+    "best_overall_mae_deg": 2.202957511742001,
     "best_per_joint_mae_deg": {
-      "shoulder_pan": 2.356556536395973,
-      "shoulder_lift": 2.008574433079783,
-      "elbow_flex": 2.3744593771050106,
-      "wrist_flex": 3.419127895557244,
-      "wrist_yaw": 2.2538815832736914,
-      "wrist_roll": 2.4492777263863506,
-      "gripper": 5.5149941768513955
+      "shoulder_pan": 1.1331625480732115,
+      "shoulder_lift": 1.3921669153386367,
+      "elbow_flex": 1.302987998447303,
+      "wrist_flex": 1.1970678414403753,
+      "wrist_yaw": 1.1720143414357473,
+      "wrist_roll": 1.2629304689892447,
+      "gripper": 7.960372468469488
     },
     "best_per_joint_step0_mae_deg": {
-      "shoulder_pan": 1.8158638815439356,
-      "shoulder_lift": 1.3670091544173464,
-      "elbow_flex": 1.7567758062004297,
-      "wrist_flex": 2.77236762052226,
-      "wrist_yaw": 1.8615161855939522,
-      "wrist_roll": 1.702326218081441,
-      "gripper": 3.4165424182571953
+      "shoulder_pan": 0.47528633076779414,
+      "shoulder_lift": 0.48978988110146343,
+      "elbow_flex": 0.48043792113488926,
+      "wrist_flex": 0.6080518321253056,
+      "wrist_yaw": 0.5145932110679232,
+      "wrist_roll": 0.4401521581767832,
+      "gripper": 5.881292566328544
     },
     "overfitting_detected": true
   },
   "diagnostics": [
-    "验证集误差未达标（最佳臂关节 MAE = 2.48° > 2.5°），且后续 epoch 误差回升，判定为过拟合。"
+    "Exp 03 门禁 2（视觉敏感度门禁）未通过（epoch 1）：wrist涂黑臂变化=0.6770074136089533° (< 4.0°); Proprio+3°绝对漂移=2.7588572023436426° (> 1.5°, 抄近路率 92.0%)。",
+    "同时门禁 1（离线精度）未达标：臂 MAE = 1.24° (目标 < 2.5°)，夹爪 MAE = 7.96° (目标 < 5.0°)。"
   ],
   "recommendations": [
-    "建议增大 action_dropout / vision_dropout、增加数据增强或 weight_decay，并基于验证集执行早停。"
+    "建议加大 proprio 噪声/dropout、检查相对 delta 动作编码或 wrist 特征加权与辅助任务，重新训练并通过视觉敏感度门禁后再部署。"
   ],
   "visual_sensitivity_gate": {
     "exp02_baseline": {
@@ -86,20 +87,20 @@
     },
     "best_epoch_result": {
       "available": true,
-      "passed": true,
+      "passed": false,
       "primary_subset": "pre_grasp",
       "pre_grasp_frames": 1280,
       "total_val_frames": 6078,
-      "wrist_blackout_gripper_delta_deg": 45.10736608505249,
-      "wrist_blackout_arm_delta_deg": 8.63098210990429,
-      "main_blackout_gripper_delta_deg": 0.7532897943630814,
-      "main_blackout_arm_delta_deg": 0.5135712725110352,
-      "proprio_plus3_arm_signed_drift_deg": 1.2098475316539408,
-      "proprio_plus3_arm_abs_drift_deg": 1.3057974552735687,
-      "proprio_plus3_shortcut_ratio": 0.4032825105513136,
+      "wrist_blackout_gripper_delta_deg": 21.828010176680984,
+      "wrist_blackout_arm_delta_deg": 0.6770074136089533,
+      "main_blackout_gripper_delta_deg": 1.3116308808326722,
+      "main_blackout_arm_delta_deg": 0.16094352562213315,
+      "proprio_plus3_arm_signed_drift_deg": 2.7588572023436426,
+      "proprio_plus3_arm_abs_drift_deg": 2.7588572023436426,
+      "proprio_plus3_shortcut_ratio": 0.9196190674478809,
       "wrist_gripper_ok": true,
-      "wrist_arm_ok": true,
-      "proprio_drift_ok": true
+      "wrist_arm_ok": false,
+      "proprio_drift_ok": false
     }
   },
   "inputs": {

@@ -17,9 +17,10 @@ dataset:
   - 224
   - 224
   augmentation:
-    main_camera_dropout: 0.25
-    main_affine_translate: 0.05
-    main_affine_rotate_deg: 3.0
+    main_camera_dropout: 0.15
+    wrist_camera_dropout: 0.15
+    main_affine_translate: 0.02
+    main_affine_rotate_deg: 1.5
     color_jitter_brightness: 0.15
     color_jitter_contrast: 0.15
     color_jitter_saturation: 0.15

@@ -52,6 +52,9 @@ class LiberoJEPAProprioActionDataset(Dataset):
         self.main_camera_index = (
             self.camera_names.index("main") if "main" in self.camera_names else None
         )
+        self.wrist_camera_index = (
+            self.camera_names.index("wrist") if "wrist" in self.camera_names else None
+        )
         self.file_cache = OrderedDict()
         self.episodes = []
         self.task_names = []
@@ -136,12 +139,21 @@ class LiberoJEPAProprioActionDataset(Dataset):
             return pixel_values, future_pixel_values
 
         drop_main = False
+        drop_wrist = False
         main_idx = self.main_camera_index
-        p_drop_main = float(aug.get("main_camera_dropout", 0.0))
-        if main_idx is not None and p_drop_main > 0.0 and np.random.rand() < p_drop_main:
-            drop_main = True
-            pixel_values[main_idx] = 0
-            future_pixel_values[main_idx] = 0
+        wrist_idx = self.wrist_camera_index
+        p_drop_main = float(aug.get("main_camera_dropout", 0.0)) if main_idx is not None else 0.0
+        p_drop_wrist = float(aug.get("wrist_camera_dropout", 0.0)) if wrist_idx is not None else 0.0
+        if p_drop_main > 0.0 or p_drop_wrist > 0.0:
+            u = float(np.random.rand())
+            if u < p_drop_main:
+                drop_main = True
+                pixel_values[main_idx] = 0
+                future_pixel_values[main_idx] = 0
+            elif u < p_drop_main + p_drop_wrist:
+                drop_wrist = True
+                pixel_values[wrist_idx] = 0
+                future_pixel_values[wrist_idx] = 0
 
         if main_idx is not None and not drop_main:
             max_trans = float(aug.get("main_affine_translate", 0.0))
@@ -167,7 +179,7 @@ class LiberoJEPAProprioActionDataset(Dataset):
             c_factor = float(np.random.uniform(max(0.0, 1.0 - jc), 1.0 + jc)) if jc > 0.0 else 1.0
             s_factor = float(np.random.uniform(max(0.0, 1.0 - js), 1.0 + js)) if js > 0.0 else 1.0
             for cam_idx in range(pixel_values.shape[0]):
-                if drop_main and cam_idx == main_idx:
+                if (drop_main and cam_idx == main_idx) or (drop_wrist and cam_idx == wrist_idx):
                     continue
                 pixel_values[cam_idx] = _apply_color_jitter_no_hue(
                     pixel_values[cam_idx], b_factor, c_factor, s_factor
