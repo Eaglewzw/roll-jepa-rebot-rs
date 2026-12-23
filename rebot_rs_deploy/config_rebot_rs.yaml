@@ -94,7 +94,7 @@ safety:
   tcp_workspace_m:
     x: [0.015, 0.580]
     y: [-0.365, 0.535]
-    z: [0.025, 0.460]
+    z: [0.015, 0.460]
   max_tcp_step_m: 0.045
 
   # Optional trial excursion caps (null = disabled for full task; enabled via --trial)
