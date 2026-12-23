@@ -116,8 +116,8 @@ safety:
 
 cameras:
   main:
-    # External main camera (SN0002 1080P USB Camera); /dev/video0 is laptop webcam
-    device: /dev/video4
+    # External main camera (SN0002 1080P USB Camera) bound via stable by-id path
+    device: /dev/v4l/by-id/usb-SN0002_1080P_USB_Camera_44434000_P030C01_SN0002-video-index0
     width: 640
     height: 480
     fps: 30
@@ -125,8 +125,8 @@ cameras:
     buffer_size: 1
     auto_exposure_priority: null
   wrist:
-    # Wrist camera (Generic USB HD Camera 200910120001)
-    device: /dev/video2
+    # Wrist camera (HBVCAM USB Camera) bound via stable by-id path
+    device: /dev/v4l/by-id/usb-HBVCAM_Camera_USB_Camera_HB202400001-video-index0
     width: 640
     height: 480
     fps: 30

@@ -38,9 +38,11 @@ Progressive verification workflow:
 from __future__ import annotations
 
 import argparse
+import csv
 import gc
 import json
 import logging
+import queue
 import re
 import signal
 import sys
@@ -626,11 +628,101 @@ class RollJEPAReBotPolicyRunner:
         return actions_deg.astype(np.float32), latency_ms
 
 
-def _make_session_dir(mode: str, log_root: Path) -> Path:
+def _make_session_dir(
+    mode: str,
+    log_root: Path,
+    *,
+    tag: str = "",
+) -> Path:
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    session_dir = log_root / mode / ts
+    folder = f"{ts}_{tag}" if tag else ts
+    session_dir = log_root / mode / folder
     session_dir.mkdir(parents=True, exist_ok=True)
     return session_dir
+
+
+def _append_session_csv(log_root: Path, row: Mapping[str, Any]) -> None:
+    """Append one summary row to `<log_root>/sessions.csv` for quick experiment tracking."""
+    csv_path = log_root / "sessions.csv"
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = [
+        "timestamp",
+        "mode",
+        "model",
+        "task_id",
+        "task_slug",
+        "steps",
+        "zero_reason",
+        "hold_frames",
+        "infer_p50_ms",
+        "video_path",
+        "session_dir",
+    ]
+    write_header = not csv_path.exists()
+    with csv_path.open("a", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        if write_header:
+            writer.writeheader()
+        writer.writerow({k: row.get(k, "") for k in fieldnames})
+
+
+class _AsyncDualVideoRecorder:
+    """Non-blocking background MP4 writer for synchronized MAIN | WRIST recordings."""
+
+    def __init__(self, out_path: Path, fps: float = 25.0) -> None:
+        self.out_path = Path(out_path)
+        self.fps = max(1.0, float(fps))
+        self._queue: queue.Queue[np.ndarray | None] = queue.Queue(maxsize=64)
+        self._thread: threading.Thread | None = None
+        self._writer: cv2.VideoWriter | None = None
+        self.frames_written = 0
+        self.frames_dropped = 0
+
+    def start(self) -> None:
+        self.out_path.parent.mkdir(parents=True, exist_ok=True)
+        self._thread = threading.Thread(target=self._run, name="video-rec", daemon=True)
+        self._thread.start()
+
+    def push_rgb(self, rgb_frame: np.ndarray) -> None:
+        if self._thread is None:
+            return
+        try:
+            self._queue.put_nowait(rgb_frame)
+        except queue.Full:
+            self.frames_dropped += 1
+
+    def _run(self) -> None:
+        while True:
+            item = self._queue.get()
+            if item is None:
+                break
+            bgr = cv2.cvtColor(item, cv2.COLOR_RGB2BGR)
+            if self._writer is None:
+                h, w = bgr.shape[:2]
+                fourcc = cv2.VideoWriter_fourcc(*"mp4v")
+                self._writer = cv2.VideoWriter(str(self.out_path), fourcc, self.fps, (w, h))
+            if self._writer.isOpened():
+                self._writer.write(bgr)
+                self.frames_written += 1
+        if self._writer is not None:
+            self._writer.release()
+            self._writer = None
+
+    def close(self) -> None:
+        if self._thread is None:
+            return
+        try:
+            self._queue.put(None, timeout=1.0)
+        except queue.Full:
+            pass
+        self._thread.join(timeout=5.0)
+        self._thread = None
+        logger.info(
+            "Saved dual-camera video: %s (frames=%d, dropped=%d)",
+            self.out_path,
+            self.frames_written,
+            self.frames_dropped,
+        )
 
 
 def _resolve_policy_config(args: argparse.Namespace, deploy_cfg: dict[str, Any], ckpt_path: Path) -> Path:
@@ -830,8 +922,13 @@ def run_preview(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> None:
         if args.dry_run
         else DualCameraCapture(deploy_cfg.get("cameras", {}), policy.camera_names)
     )
-    session_dir = _make_session_dir("preview", Path(args.log_dir))
+    model_tag = f"{ckpt_path.parent.name}_task{task_id:02d}"
+    session_dir = _make_session_dir("preview", Path(args.log_dir), tag=model_tag)
     pred_log_f = (session_dir / "predictions.jsonl").open("w", encoding="utf-8")
+    recorder: _AsyncDualVideoRecorder | None = None
+    if not args.no_record_video and not args.dry_run:
+        recorder = _AsyncDualVideoRecorder(session_dir / "dual_cam.mp4", fps=25.0)
+        recorder.start()
 
     duration_s = float(args.seconds if args.seconds is not None else 10.0)
     blocked_count = 0
@@ -898,9 +995,13 @@ def run_preview(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> None:
                     float(raw_target[6]),
                     f"BLOCKED: {block_reason}" if block_reason else "OK",
                 )
-            if args.show:
-                st = f"BLOCKED" if block_reason else f"PREVIEW step={step}"
+            vis: np.ndarray | None = None
+            if args.show or recorder is not None:
+                st = "BLOCKED" if block_reason else f"PREVIEW step={step} g={fb.positions_deg[6]:.0f}"
                 vis = _compose_dual_preview(frames, cam_skew_ms, status_text=st)
+                if recorder is not None:
+                    recorder.push_rgb(vis)
+            if args.show and vis is not None:
                 cv2.imshow("ReBot RS Dual Camera (Q=return-to-zero)", cv2.cvtColor(vis, cv2.COLOR_RGB2BGR))
                 if cv2.waitKey(1) & 0xFF in (ord("q"), 27):
                     break
@@ -908,6 +1009,8 @@ def run_preview(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> None:
             time.sleep(0.04)
     finally:
         pred_log_f.close()
+        if recorder is not None:
+            recorder.close()
         cams.close()
         if args.show:
             cv2.destroyAllWindows()
@@ -1059,11 +1162,19 @@ def run_mit_or_dry_run(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> 
         temporal_ensemble_alpha=alpha,
     )
 
-    session_dir = _make_session_dir("dry_run" if args.dry_run else "mit", Path(args.log_dir))
+    model_tag = f"{ckpt_path.parent.name}_task{model_task_id:02d}"
+    session_dir = _make_session_dir("dry_run" if args.dry_run else "mit", Path(args.log_dir), tag=model_tag)
+    video_path = session_dir / "dual_cam.mp4"
+    recorder: _AsyncDualVideoRecorder | None = None
+    if not args.no_record_video and replay_source is None:
+        recorder = _AsyncDualVideoRecorder(video_path, fps=fps)
+        recorder.start()
+
     (session_dir / "meta.json").write_text(
         json.dumps(
             {
                 "mode": "dry_run" if args.dry_run else "mit",
+                "model": ckpt_path.parent.name,
                 "checkpoint": str(ckpt_path),
                 "task_id": model_task_id,
                 "task_slug": task_slug,
@@ -1073,6 +1184,7 @@ def run_mit_or_dry_run(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> 
                 "temporal_ensemble_alpha": alpha,
                 "trial": bool(args.trial),
                 "urdf_sha256": robot.safety_guard.kinematics.sha256,
+                "video_path": str(video_path) if recorder is not None else None,
             },
             indent=2,
             ensure_ascii=False,
@@ -1299,17 +1411,30 @@ def run_mit_or_dry_run(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> 
                     sent_r,
                 )
 
-            if args.show and rgb_frames is not None:
+            if (args.show or recorder is not None) and rgb_frames is not None:
                 now_show_s = time.monotonic()
-                if now_show_s - last_show_s >= 0.08 or robot.mit_hold_active:
-                    st = "MIT HOLD (Ctrl+C/Q -> zero)" if robot.mit_hold_active else f"MIT step={step_idx}"
+                need_vis = (recorder is not None) or (now_show_s - last_show_s >= 0.08) or robot.mit_hold_active
+                if need_vis:
+                    tcp_txt = (
+                        f" z={report.tcp_m[2]*1000:.0f}mm"
+                        if report is not None and report.tcp_m is not None
+                        else ""
+                    )
+                    st = (
+                        "MIT HOLD (Ctrl+C/Q -> zero)"
+                        if robot.mit_hold_active
+                        else f"MIT s={step_idx} g={state_deg[6]:.0f}{tcp_txt}"
+                    )
                     vis = _compose_dual_preview(rgb_frames, cam_skew_ms, status_text=st)
-                    cv2.imshow("ReBot RS Dual Camera (Q=return-to-zero)", cv2.cvtColor(vis, cv2.COLOR_RGB2BGR))
-                    key = cv2.waitKey(1) & 0xFF
-                    if key in (ord("q"), 27):
-                        logger.warning("Pressed Q/Esc in preview window: initiating smooth return-to-zero...")
-                        interrupt_count = max(interrupt_count, 1)
-                    last_show_s = now_show_s
+                    if recorder is not None:
+                        recorder.push_rgb(vis)
+                    if args.show and (now_show_s - last_show_s >= 0.08 or robot.mit_hold_active):
+                        cv2.imshow("ReBot RS Dual Camera (Q=return-to-zero)", cv2.cvtColor(vis, cv2.COLOR_RGB2BGR))
+                        key = cv2.waitKey(1) & 0xFF
+                        if key in (ord("q"), 27):
+                            logger.warning("Pressed Q/Esc in preview window: initiating smooth return-to-zero...")
+                            interrupt_count = max(interrupt_count, 1)
+                        last_show_s = now_show_s
 
             if replay_source is None:
                 sleep_s = dt_target - (time.perf_counter() - tick_start)
@@ -1325,6 +1450,8 @@ def run_mit_or_dry_run(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> 
         if gc_was_enabled:
             gc.enable()
         pred_log_f.close()
+        if recorder is not None:
+            recorder.close()
         if replay_source is not None:
             replay_source.close()
         if camera_source is not None:
@@ -1357,6 +1484,22 @@ def run_mit_or_dry_run(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> 
             logger.info("HDF5 replay MAE (deg): %s", summary["replay_mae_deg"])
         (session_dir / "summary.json").write_text(
             json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        _append_session_csv(
+            Path(args.log_dir),
+            {
+                "timestamp": datetime.now().isoformat(timespec="seconds"),
+                "mode": "dry_run" if args.dry_run else "mit",
+                "model": ckpt_path.parent.name,
+                "task_id": model_task_id,
+                "task_slug": task_slug,
+                "steps": step_idx,
+                "zero_reason": zero_reason,
+                "hold_frames": hold_frames,
+                "infer_p50_ms": round(summary["infer_p50_ms"], 2) if summary["infer_p50_ms"] is not None else "",
+                "video_path": str(video_path) if recorder is not None else "",
+                "session_dir": str(session_dir),
+            },
         )
         logger.info("Session finished (%s) | summary saved to %s", zero_reason, session_dir / "summary.json")
 
@@ -1428,8 +1571,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--skip_move_to_initial", action="store_true")
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument("--log_interval", type=int, default=25)
-    parser.add_argument("--log_dir", type=Path, default=REPO_ROOT / "logs")
-    parser.add_argument("--save_image", type=Path, default=REPO_ROOT / "logs" / "camera_check.jpg")
+    parser.add_argument("--log_dir", type=Path, default=REPO_ROOT / "runs" / "deploy")
+    parser.add_argument("--no_record_video", action="store_true", help="Disable automatic dual_cam.mp4 recording.")
+    parser.add_argument("--save_image", type=Path, default=REPO_ROOT / "runs" / "deploy" / "camera_check.jpg")
     parser.add_argument("--show", action="store_true", help="Show live MAIN | WRIST OpenCV window in camera/preview/mit modes.")
     return parser
 

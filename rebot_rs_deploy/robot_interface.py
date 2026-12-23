@@ -608,6 +608,10 @@ class ReBotRSInterface(BaseReBotRSInterface):
         goal_rad = np.r_[target_arm_rad, np.deg2rad(target_grip_deg)]
 
         # 51-point straight path & gravity torque pre-check (command starts clamped inside preparing limits)
+        # Compare gravity torque against actual RS motor effort limits (36/14 Nm), not the
+        # lower feedforward clip (12/3 Nm), since MIT PD torque smoothly covers any small excess.
+        from rs_driver.hardware.profiles import RS
+
         prep_lo = self.safety_guard.policy_lower_rad.copy()
         prep_lo[1:3] = self.safety_guard.hard_lower_rad[1:3]
         prep_hi = self.safety_guard.policy_upper_rad.copy()
@@ -618,7 +622,7 @@ class ReBotRSInterface(BaseReBotRSInterface):
             steps=51,
             preparing=True,
             gravity_fn=self._dispatcher.gravity.gravity_torque,
-            torque_limit_nm=self._dispatcher.torque_limit_nm,
+            torque_limit_nm=RS.effort_nm,
         )
 
         mover = StartupPoseMover(
