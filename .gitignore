@@ -21,7 +21,8 @@ checkpoints/
 experiments/
 log/
 logs/
-runs/
+runs/deploy/
+runs/sim/
 wandb/
 *.log
 
@@ -37,9 +38,9 @@ data/
 *.parquet
 *.mp4
 
-# Explicitly allow curated inference weights & proof clips under results/
-!results/**/*.pt
-!results/**/*.mp4
+# Explicitly allow curated inference weights & proof clips under runs/train/
+!runs/train/**/*.pt
+!runs/train/**/*.mp4
 
 # Operating system files
 .DS_Store

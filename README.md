@@ -97,11 +97,11 @@ mkdir -p checkpoints/rebot_b601_dual_v1/logs
 
 | 实验 / Checkpoint | 6 臂 MAE (Step-0 / Exec-8) | 夹爪 MAE (Step-0 / Exec-8) | 涂黑 `wrist` (夹爪 / 臂) | Proprio `+3°` 抄近路率 | 推理权重（Git LFS） |
 | :--- | ---: | ---: | ---: | ---: | :--- |
-| Exp 01 基线 (60 条, Ep 45) | `2.42°` / `2.86°` | `5.06°` / `6.66°` | — | ~97% ❌ | [`exp01_ep45_infer.pt`](results/exp01_baseline_60eps/checkpoint_epoch_45_infer.pt) |
-| Exp 02 20组换色 (980 条, Ep 4) | `1.63°` / `2.12°` | `3.95°` / `5.51°` | `3.5°` / `1.5°` ❌ | `97.0%` ❌ | [`exp02_ep4_infer.pt`](results/exp02_recolor_20pairs/checkpoint_epoch_4_infer.pt) |
-| **Exp 03 抗捷径+SpatialSoftmax (Ep 3 ★)** | **`1.88°` / `2.48°`** | **`3.42°` / `5.52°`** | **`45.1°` / `8.63°` ✅** | **`40.3%` ✅** | **[`exp03_ep3_infer.pt`](results/exp03_delta_spatial_aug20/checkpoint_epoch_3_infer.pt)** |
+| Exp 01 基线 (60 条, Ep 45) | `2.42°` / `2.86°` | `5.06°` / `6.66°` | — | ~97% ❌ | [`exp01_ep45_infer.pt`](runs/train/exp01_baseline_60eps/checkpoint_epoch_45_infer.pt) |
+| Exp 02 20组换色 (980 条, Ep 4) | `1.63°` / `2.12°` | `3.95°` / `5.51°` | `3.5°` / `1.5°` ❌ | `97.0%` ❌ | [`exp02_ep4_infer.pt`](runs/train/exp02_recolor_20pairs/checkpoint_epoch_4_infer.pt) |
+| **Exp 03 抗捷径+SpatialSoftmax (Ep 3 ★)** | **`1.88°` / `2.48°`** | **`3.42°` / `5.52°`** | **`45.1°` / `8.63°` ✅** | **`40.3%` ✅** | **[`exp03_ep3_infer.pt`](runs/train/exp03_delta_spatial_aug20/checkpoint_epoch_3_infer.pt)** |
 
-* 详细报告：[`exp01`](results/exp01_baseline_60eps/README.md) · [`exp02`](results/exp02_recolor_20pairs/README.md) · **[`exp03`（真机推荐）](results/exp03_delta_spatial_aug20/README.md)** · 换色实测视频：[`recolor_proof/`](results/exp02_recolor_20pairs/recolor_proof/)
+* 详细报告：[`exp01`](runs/train/exp01_baseline_60eps/README.md) · [`exp02`](runs/train/exp02_recolor_20pairs/README.md) · **[`exp03`（真机推荐）](runs/train/exp03_delta_spatial_aug20/README.md)** · 换色实测视频：[`recolor_proof/`](runs/train/exp02_recolor_20pairs/recolor_proof/)
 
-![Exp 03 Visual Sensitivity Gate](results/exp03_delta_spatial_aug20/visual_sensitivity_gate.png)
-![Exp 03 Validation Assessment](results/exp03_delta_spatial_aug20/validation_assessment.png)
+![Exp 03 Visual Sensitivity Gate](runs/train/exp03_delta_spatial_aug20/visual_sensitivity_gate.png)
+![Exp 03 Validation Assessment](runs/train/exp03_delta_spatial_aug20/validation_assessment.png)

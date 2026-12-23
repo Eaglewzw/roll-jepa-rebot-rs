@@ -36,6 +36,6 @@
 ```bash
 .venv/bin/python rebot_rs_deploy/infer_rebot_rs.py \
   --deploy_config rebot_rs_deploy/config_rebot_rs.yaml \
-  --checkpoint results/exp02_recolor_20pairs/checkpoint_epoch_4_infer.pt \
+  --checkpoint runs/train/exp02_recolor_20pairs/checkpoint_epoch_4_infer.pt \
   --task "将浅蓝色方块叠放到绿色方块上"
 ```
