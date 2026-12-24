@@ -2,7 +2,7 @@
 
 从仓库根目录运行。环境依赖 MuJoCo、NumPy 和 OpenCV，评估另需仓库的部署推理依赖。本次使用 MuJoCo 3.17.0 和 EGL。
 
-主任务 `0` 为红叠绿。目前没有新训练的策略权重。可在准备好新数据后执行下面的正运动学检查，只核对示范几何，不加载策略。
+主任务 `0` 为红叠绿。[第 45 轮仿真诊断](../runs/sim/rebot_red_green_v4_epoch45_20261224_2250/diagnosis.md)包含 11 个初始场景的结果。下列命令使用 V4 数据检查示范几何，不加载策略。
 
 ```bash
 .venv/bin/python rebot_rs_sim/run_sim_eval.py --verify_fk

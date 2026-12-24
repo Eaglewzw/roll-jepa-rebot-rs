@@ -44,7 +44,8 @@ def export(job):
                 size, 448, 448, "25/1"):
             raise ValueError(f"Inconsistent video for {target}")
         return dict(ep=index, frames=size, split=str(dst.attrs["split"]), changes=changes.tolist(),
-                    original=str(src.attrs["instruction"]), video="videos/" + output.name)
+                    version=str(dst.attrs["augmentation"]), original=str(src.attrs["instruction"]),
+                    video="videos/" + output.name)
 
 
 def main():
@@ -67,7 +68,20 @@ def main():
             print("Verified", result["video"], result["frames"], flush=True)
     if sum(r["frames"] for r in records) != 35185:
         raise ValueError("Unexpected total frame count")
+    version = json.loads((args.target / "task_mapping.json").read_text())["augmentation"]
+    if {r["version"] for r in records} != {version}:
+        raise ValueError("Video sources do not match the dataset version")
+    for r in records:
+        report = folder.parent / "quality" / f"ep{r['ep']:02d}.json"
+        if report.exists():
+            detail = json.loads(report.read_text())
+            if detail.get("modified_ns") == targets[r["ep"]].stat().st_mtime_ns:
+                r["small"] = detail.get("main_carry", {}).get("small_or_occluded", [])
     template = Path(__file__).with_name("red_green_review.html").read_text(encoding="utf-8")
+    template = template.replace("<!-- version -->", version.split("_")[-1].upper())
+    if (folder.parent / "comparison.mp4").is_file():
+        template = template.replace("<!-- comparison -->",
+                                    '<a href="comparison.mp4">原片、旧版与新版局部慢放</a>')
     (folder.parent / "index.html").write_text(
         template.replace("/*EPISODES*/[]", json.dumps(records).replace("<", r"\u003c")),
         encoding="utf-8")

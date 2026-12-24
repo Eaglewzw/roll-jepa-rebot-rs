@@ -1,6 +1,6 @@
 # ReBot B601 RS · 双相机部署
 
-当前任务是把红块叠到绿块上，`--task 0`。本轮尚未训练。先阅读[异机交接](../DEPLOYMENT_HANDOFF_ZH.md)。运行入口 `infer_rebot_rs.py` 在未给出 `--mode` 时默认使用可能驱动真实设备的 `mit`。
+当前任务是把红块叠到绿块上，`--task 0`。第 45、100 轮已完成离线自检，尚未验证真机成功率。先阅读[异机交接](../DEPLOYMENT_HANDOFF_ZH.md)。运行入口 `infer_rebot_rs.py` 在未给出 `--mode` 时默认使用可能驱动真实设备的 `mit`。
 
 ## 数据与输出
 

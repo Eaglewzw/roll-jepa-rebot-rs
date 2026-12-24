@@ -1,0 +1,12 @@
+ep,layout,frames,clipped,min_grip,min_tcp_mm,peak_lift_mm,ever_stack,last_stack,contacts
+39,fk,438,351,0.07,2.95,47.84,0,0,gripper_left|gripper_right|tgt_block
+40,fk,515,437,0.0,2.45,51.8,1,1,gripper_left|gripper_right|tgt_block
+41,fk,609,401,0.0,6.63,69.86,1,1,gripper_left|gripper_right|tgt_block
+42,fk,610,507,0.09,13.58,4.35,0,0,gripper_left|gripper_right
+43,fk,735,508,0.0,3.72,13.81,0,0,gripper_left|gripper_right
+44,fk,538,310,0.06,1.49,11.18,0,0,gripper_left|gripper_right
+45,fk,520,453,0.0,7.27,35.77,0,0,gripper_left|gripper_right
+46,fk,740,609,0.07,5.22,2.69,0,0,gripper_left|gripper_right
+47,fk,476,340,0.05,1.67,7.3,0,0,gripper_left|gripper_right
+48,fk,482,331,0.08,2.96,53.2,0,0,gripper_left|gripper_right
+59,fk,415,381,0.06,4.44,1.93,0,0,gripper_left|gripper_right
