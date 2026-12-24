@@ -45,10 +45,12 @@ GRIPPER_CLOSED_DEG: float = 0.0
 GRIPPER_MAX_SLIDE_M: float = 0.050
 
 # MIT-like PD gains + gravity feedforward for official <motor> actuators
-ARM_KP = np.array([220.0, 260.0, 220.0, 110.0, 90.0, 65.0], dtype=np.float64)
-ARM_KD = np.array([20.0, 24.0, 20.0, 10.0, 8.0, 5.5], dtype=np.float64)
-GRIPPER_KP = 4500.0
-GRIPPER_KD = 120.0
+# Simulation only. The low-inertia wrist already has damping in the RS MJCF.
+# Excess derivative feedback causes alternating torques during loaded rotation.
+ARM_KP = np.array([572., 403., 297., 198., 162., 182.])
+ARM_KD = np.array([22., 28.8, 23., 10., 7.2, 1.])
+GRIPPER_KP = 9200.0
+GRIPPER_KD = 85.0
 
 # Default initial pose aligned with episode_000000.hdf5 frame 0 (degrees)
 DEFAULT_INIT_Q_DEG = np.array(
@@ -61,8 +63,8 @@ DEFAULT_TGT_POS = np.array([0.270, 0.288, 0.0325], dtype=np.float64)
 
 BLOCK_COLOR_RGBA: dict[str, tuple[float, float, float, float]] = {
     # Diffuse albedos under the scene skylight, before camera exposure.
-    "red": (0.79, 0.159, 0.176, 1.0),
-    "green": (0.105, 0.631, 0.507, 1.0),
+    "red": (0.644, 0.160, 0.221, 1.0),
+    "green": (0.125, 0.600, 0.533, 1.0),
     "yellow": (0.88, 0.76, 0.32, 1.0),
     "light_blue": (0.125, 0.673, 0.747, 1.0),
     "dark_blue": (0.105, 0.356, 0.68, 1.0),
@@ -157,6 +159,9 @@ class ReBotRSMuJoCoEnv:
 
         # Official rs_arm.xml defines site `tcp` at gripper_end origin
         self._tcp_site_id = int(mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, "tcp"))
+        self._jaw_ids = {self.model.body("gripper_" + side).id for side in ("left", "right")}
+        self._jaw_contact = self._both_jaws = False
+        self._wrench = np.empty(6)
 
         configure_visuals(self.model)
         self._room = None if camera_profile == "native" else RecordingRoom(
@@ -236,10 +241,13 @@ class ReBotRSMuJoCoEnv:
         init_q_deg: Sequence[float] | None = None,
         src_pos: Sequence[float] | None = None,
         tgt_pos: Sequence[float] | None = None,
-        settle_steps: int = 25,
+        settle_steps: int = 100,
+        src_yaw: float = 0.,
+        tgt_yaw: float = 0.,
     ) -> tuple[dict[str, np.ndarray], np.ndarray, dict[str, Any]]:
         """Reset robot pose, block colors/positions, and return initial (cameras, state_deg, info)."""
         mujoco.mj_resetData(self.model, self.data)
+        self._jaw_contact = self._both_jaws = False
 
         self.set_block_color("src", src_color)
         self.set_block_color("tgt", tgt_color)
@@ -256,9 +264,9 @@ class ReBotRSMuJoCoEnv:
         t_pos = np.asarray(tgt_pos, dtype=np.float64).reshape(3) if tgt_pos is not None else DEFAULT_TGT_POS.copy()
 
         self.data.qpos[self._src_qpos_adr : self._src_qpos_adr + 3] = s_pos
-        self.data.qpos[self._src_qpos_adr + 3 : self._src_qpos_adr + 7] = [1.0, 0.0, 0.0, 0.0]
+        self.data.qpos[self._src_qpos_adr + 3 : self._src_qpos_adr + 7] = [np.cos(src_yaw/2), 0, 0, np.sin(src_yaw/2)]
         self.data.qpos[self._tgt_qpos_adr : self._tgt_qpos_adr + 3] = t_pos
-        self.data.qpos[self._tgt_qpos_adr + 3 : self._tgt_qpos_adr + 7] = [1.0, 0.0, 0.0, 0.0]
+        self.data.qpos[self._tgt_qpos_adr + 3 : self._tgt_qpos_adr + 7] = [np.cos(tgt_yaw/2), 0, 0, np.sin(tgt_yaw/2)]
 
         self.set_robot_q_deg(q_init)
         for _ in range(max(0, int(settle_steps))):
@@ -291,6 +299,12 @@ class ReBotRSMuJoCoEnv:
         frames["wrist"] = np.ascontiguousarray(self._renderer.render(), dtype=np.uint8)
         return frames
 
+    def _loaded_contact(self, index: int) -> bool:
+        # The RS jaws have a 0.15 mm contact margin. Positive separation
+        # can still carry load. Ignore proximity pairs with no normal force.
+        mujoco.mj_contactForce(self.model, self.data, index, self._wrench)
+        return self._wrench[0] > 1e-4
+
     def get_info(self) -> dict[str, Any]:
         """Compute task-relevant geometric metrics for evaluation and HUD overlay."""
         tcp_pos = self.data.site_xpos[self._tcp_site_id].copy()
@@ -300,6 +314,11 @@ class ReBotRSMuJoCoEnv:
         tcp_to_src_dist_m = float(np.linalg.norm(tcp_pos - src_pos))
         src_height_m = float(src_pos[2])
         src_to_tgt_xy_dist_m = float(np.linalg.norm(src_pos[:2] - tgt_pos[:2]))
+        supported = any(
+            {int(c.geom1), int(c.geom2)} == {self._src_geom_id, self._tgt_geom_id}
+            and self._loaded_contact(i)
+            for i, c in enumerate(self.data.contact)
+        )
         # 3.5cm block stacked on top of 3.5cm block (tabletop z=0.015m) -> src center z ~= 0.0675m
         stacked_success = bool(
             src_to_tgt_xy_dist_m < 0.032 and 0.056 <= src_height_m <= 0.088
@@ -313,14 +332,23 @@ class ReBotRSMuJoCoEnv:
             "src_height_m": src_height_m,
             "src_to_tgt_xy_dist_m": src_to_tgt_xy_dist_m,
             "stacked_success": stacked_success,
+            "jaw_contact": self._jaw_contact,
+            "both_jaws": self._both_jaws,
+            "released_stack": stacked_success and supported and not self._jaw_contact,
         }
 
     def step(
         self,
         target_q_deg: Sequence[float],
-        sim_steps: int = 20,
+        sim_steps: int | None = None,
+        *,
+        render: bool = True,
     ) -> tuple[dict[str, np.ndarray], np.ndarray, dict[str, Any]]:
-        """Advance simulation by one 25Hz control tick (20 x 0.002s = 0.04s)."""
+        """Advance one 25 Hz tick unless an explicit substep count is requested."""
+        if sim_steps is None:
+            sim_steps = round(.04 / self.model.opt.timestep)
+            if not np.isclose(sim_steps * self.model.opt.timestep, .04):
+                raise ValueError("Physics timestep must divide the 40 ms control period")
         target = np.asarray(target_q_deg, dtype=np.float32).reshape(7)
         target_arm_rad = np.deg2rad(target[:6]).astype(np.float64)
         for idx, jnt_id in enumerate(self._arm_jnt_ids):
@@ -328,11 +356,23 @@ class ReBotRSMuJoCoEnv:
             target_arm_rad[idx] = float(np.clip(target_arm_rad[idx], lo, hi))
         target_slide_m = gripper_deg_to_slide_m(float(target[6]))
 
+        self._jaw_contact = self._both_jaws = False
         for _ in range(int(sim_steps)):
             self._apply_pd_gravity_ctrl(target_arm_rad, target_slide_m)
             mujoco.mj_step(self.model, self.data)
+            if self._both_jaws:
+                continue
+            jaws = set()
+            for i, contact in enumerate(self.data.contact):
+                a, b = contact.geom
+                if self._src_geom_id in (a, b):
+                    body = self.model.geom_bodyid[b if a == self._src_geom_id else a]
+                    if body in self._jaw_ids and self._loaded_contact(i):
+                        jaws.add(int(body))
+            self._jaw_contact |= bool(jaws)
+            self._both_jaws = len(jaws) == 2
 
-        return self.render_cameras(), self.get_state_deg(), self.get_info()
+        return self.render_cameras() if render else {}, self.get_state_deg(), self.get_info()
 
     def forward_kinematics_tcp(self, q_deg: Sequence[float]) -> np.ndarray:
         """Pure kinematic FK query in MuJoCo (does not modify live simulation state)."""

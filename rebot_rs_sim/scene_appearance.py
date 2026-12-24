@@ -92,6 +92,8 @@ class RecordingRoom:
         spill = np.exp((x - .56) / .064)
         wood += spill * [55, 76, 102]
         self.wood = np.clip(wood, 0, 255).astype(np.uint8)
+        # The wrist camera has a warmer white balance than the main camera.
+        self.wood = np.clip(self.wood.astype(np.float32) * [1.06, .995, .95], 0, 255).astype(np.uint8)
         self.wood_to_world = np.array([[0, 1/1500, -.20], [1/1500, 0, -.66], [0, 0, 1]])
         self.table = model.geom("table_top").id
         self.board = model.geom("window_white_board").id
@@ -116,16 +118,19 @@ class RecordingRoom:
         for sign, (body, gid) in zip((-1, 1), self.finger_ids):
             jaw = data.body(body).xpos
             basis = tcp.xmat.reshape(3, 3)
+            # Directional window light on the outward-facing edges of each jaw.
+            facing = np.clip(.5 + sign * basis[0, 1], 0., 1.)
+            rib_color = [.25 + .50*facing, .26 + .46*facing, .31 + .39*facing, 1.]
             for mm in range(6, 56, 4):
                 start = np.array([41.939 - mm, 0, 1.05 + .3155 * mm])
                 end = start + [3.5, sign * min(mm - 4, 10.5), -1.10]
                 self._rod(scene, gid, jaw + basis @ (start * .001), jaw + basis @ (end * .001),
-                          .00076, [.215, .23, .265, 1])
+                          .00105, rib_color)
             for edge in (0., 10.5):
                 start = np.array([36., sign * edge, 3.0])
                 end = np.array([-15., sign * edge, 19.1])
                 self._rod(scene, gid, jaw + basis @ (start * .001), jaw + basis @ (end * .001),
-                          .0008, [.22, .235, .27, 1])
+                          .001, rib_color)
 
     def _camera_cable(self, scene, data):
         # Short service loop anchored to the wrist PCB and motor.
@@ -153,8 +158,8 @@ class RecordingRoom:
         # 2 mm texels. Blur width grows with caster height above the table.
         shadow = np.zeros((380, 950), np.uint8)
         for body, radius, opacity in [
-            (self.blocks[0], .018, 149), (self.blocks[1], .018, 149),
-            (self.finger_ids[0][0], .032, 80), (self.finger_ids[1][0], .032, 80),
+            (self.blocks[0], .024, 177), (self.blocks[1], .024, 177),
+            (self.finger_ids[0][0], .046, 115), (self.finger_ids[1][0], .046, 115),
         ]:
             x, y, z = data.xpos[body]
             dz = max(0., z - TABLE_Z - .0175)
@@ -193,6 +198,11 @@ class RecordingRoom:
                                         borderMode=cv2.BORDER_REFLECT)
             cv2.copyTo(table, (ids == self.table).astype(np.uint8), bg)
             bg[ids == self.board] = [207, 217, 225]
+            # The far edge of the table receives more diffuse skylight.
+            cam_x = data.site("tcp").xpos[0]
+            exposure = float(np.clip((cam_x - .23) / .25, 0, 1))
+            gain = np.array([.96, .985, 1.02]) + exposure * np.array([.052, .095, .12])
+            bg = cv2.transform(bg, np.diag(gain))
         else:
             bg = self.main.copy()
         shadow = self._shadows(data, table_map)
@@ -200,4 +210,5 @@ class RecordingRoom:
         bg = cv2.multiply(bg, cv2.cvtColor(255 - shadow, cv2.COLOR_GRAY2RGB), scale=1/255)
         cv2.copyTo(rgb, mask.astype(np.uint8), bg)
         # Match the optical edge spread before the deployment resize.
-        return cv2.GaussianBlur(bg, (5, 5), 0.82 * self.size[1] / 480)
+        optics = cv2.GaussianBlur(bg, (5, 5), 0.82 * self.size[1] / 480)
+        return cv2.GaussianBlur(optics, (9, 9), self.size[0] / 420)

@@ -4,7 +4,7 @@
   <include file="official_rs/mjcf/rs_arm.xml"/>
   <compiler angle="radian" meshdir="official_rs/meshes" texturedir="."/>
 
-  <option timestep="0.002" iterations="80" solver="Newton" integrator="Euler" gravity="0 0 -9.81"/>
+  <option timestep="0.0005" iterations="80" solver="Newton" integrator="Euler" gravity="0 0 -9.81"/>
 
   <contact>
     <!-- Official adjacent-link collision exclusions from rs_grasp_scene.xml -->

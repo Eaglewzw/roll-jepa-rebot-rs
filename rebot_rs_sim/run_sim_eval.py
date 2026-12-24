@@ -40,6 +40,7 @@ from mujoco_sim_env import (
     ReBotRSMuJoCoEnv,
 )
 from robot_interface import JOINT_NAMES
+from block_layout import estimate_layout
 
 
 class SimJointSafetyGuard:
@@ -266,7 +267,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--temporal_ensemble_alpha", type=float, default=None, help="Override temporal_ensemble_alpha")
     parser.add_argument("--output_video", type=Path, default=None, help="Output MP4 path for main+wrist HUD recording")
     parser.add_argument("--output_json", type=Path, default=None, help="Output JSON path for simulation metrics")
-    parser.add_argument("--init_from_hdf5", type=Path, default=None, help="Initialize arm pose from frame 0 of an HDF5 episode")
+    parser.add_argument("--init_from_hdf5", type=Path, default=None, help="Initialize from the first V4 joint state and main image")
+    parser.add_argument("--default_layout", action="store_true", help="Keep XML block layout instead of estimating it from the first image")
     parser.add_argument("--verify_fk", action="store_true", help="Run FK verification against episode_00000.hdf5")
     parser.add_argument("--device", type=str, default=None, help="PyTorch device override (cuda/cpu)")
     return parser
@@ -368,16 +370,22 @@ def main() -> None:
 
         # Determine initial joint pose (optionally from HDF5 frame 0)
         init_q_deg = DEFAULT_INIT_Q_DEG.copy()
+        layout = {}
         if args.init_from_hdf5 is not None:
             import h5py
 
             with h5py.File(resolve_repo_path(args.init_from_hdf5), "r") as h5f:
                 init_q_deg = h5f["proprio"][0].astype(np.float32)
+                if not args.default_layout:
+                    if (src_color, tgt_color) != ("red", "green"):
+                        raise ValueError("V4 layout estimation requires red and green. Use --default_layout for other colors.")
+                    layout = estimate_layout(env.model, env._main_cam_name, h5f["observation/main/rgb"][0])
 
         obs_cameras, state_deg, info = env.reset(
             src_color=src_color,
             tgt_color=tgt_color,
             init_q_deg=init_q_deg,
+            **layout,
         )
 
         control_cfg = deploy_cfg.get("control", {})
@@ -436,7 +444,9 @@ def main() -> None:
                 if np.any(limit_mask):
                     limit_clamp_count += 1
 
-                obs_cameras, state_deg, info = env.step(clamped_target_deg, sim_steps=20)
+                obs_cameras, state_deg, info = env.step(
+                    clamped_target_deg, render=video_writer is not None or chunk_ctrl.needs_inference()
+                )
 
                 min_tcp_to_src = min(min_tcp_to_src, float(info["tcp_to_src_dist_m"]))
                 max_src_height = max(max_src_height, float(info["src_height_m"]))
@@ -452,6 +462,9 @@ def main() -> None:
                         "src_height_m": round(float(info["src_height_m"]), 4),
                         "src_to_tgt_xy_dist_m": round(float(info["src_to_tgt_xy_dist_m"]), 4),
                         "stacked_success": bool(info["stacked_success"]),
+                        "jaw_contact": info["jaw_contact"],
+                        "both_jaws": info["both_jaws"],
+                        "released_stack": info["released_stack"],
                     }
                 )
 
@@ -490,6 +503,8 @@ def main() -> None:
         summary: dict[str, Any] = {
             "checkpoint": str(ckpt_path),
             "camera_profile": profile,
+            "initial_layout": layout or {"src_pos": DEFAULT_SRC_POS.tolist(), "tgt_pos": DEFAULT_TGT_POS.tolist()},
+            "physics_dt_s": env.model.opt.timestep,
             "task_id": model_task_id,
             "task_slug": task_slug,
             "instruction": task_instr,
@@ -520,6 +535,11 @@ def main() -> None:
                 "final_src_to_tgt_xy_dist_m": round(float(info["src_to_tgt_xy_dist_m"]), 4),
                 "stacked_success_any": any_stacked,
                 "stacked_success_final": bool(info["stacked_success"]),
+                "contact_steps": sum(t["jaw_contact"] for t in trajectory_records),
+                "bilateral_lift_20mm": any(t["both_jaws"] and t["src_height_m"] > .0525 for t in trajectory_records),
+                "released_stack_last_second": len(trajectory_records) >= 25 and all(
+                    t["released_stack"] for t in trajectory_records[-25:]
+                ),
             },
             "output_video": str(args.output_video) if args.output_video else None,
         }
