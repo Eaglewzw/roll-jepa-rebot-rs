@@ -22,7 +22,7 @@
   <rect x="0" y="0" width="980" height="410" rx="14" fill="#ffffff" stroke="#e2e8f0" stroke-width="1" />
 
   <!-- Top header bar -->
-  <text x="24" y="30" class="title" fill="#0f172a">双目 Roll-JEPA 训练架构（Training + 4 步 BPTT 潜空间预测）</text>
+  <text x="24" y="30" class="title" fill="#0f172a">双相机 Roll-JEPA 训练架构</text>
   <text x="956" y="30" text-anchor="end" class="mono" fill="#64748b">L = L_act(t) + L_act(t+16) + MSE(ẑ_{t+16}, z_{t+16})</text>
   <line x1="20" y1="42" x2="960" y2="42" stroke="#e2e8f0" stroke-width="1" />
 
@@ -35,7 +35,7 @@
   <!-- Shared encoder t -->
   <rect x="220" y="60" width="176" height="72" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.8" />
   <text x="308" y="84" text-anchor="middle" class="label" fill="#1d4ed8">共享视觉编码器</text>
-  <text x="308" y="103" text-anchor="middle" class="sub" fill="#334155">ResNet-18 + 3层 Adapter</text>
+  <text x="308" y="103" text-anchor="middle" class="sub" fill="#334155">ResNet-18 + 1 层 Adapter</text>
   <text x="308" y="121" text-anchor="middle" class="mono" fill="#1e40af">→ z_t (B, 768)</text>
 
   <!-- Action MLP t -->
@@ -61,7 +61,7 @@
 
   <!-- ===== MIDDLE BPTT PREDICTOR ===== -->
   <rect x="434" y="156" width="380" height="122" rx="12" fill="#fffbeb" stroke="#b45309" stroke-width="2" />
-  <text x="624" y="180" text-anchor="middle" class="label" fill="#b45309">循环潜空间预测器（BPTT 滚动 4 步 · 仅训练使用，推理丢弃）</text>
+  <text x="624" y="180" text-anchor="middle" class="label" fill="#b45309">未来特征预测 · 滚动 4 步 · 仅用于训练</text>
 
   <!-- 4 Steps -->
   <rect x="448" y="194" width="76" height="46" rx="7" fill="#ffffff" stroke="#d97706" stroke-width="1.2" />
