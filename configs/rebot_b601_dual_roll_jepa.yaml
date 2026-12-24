@@ -6,12 +6,14 @@ dataset:
   task_suites:
   - rebot_b601_rs
   dataset_dirs:
-    rebot_b601_rs: data/rebot_b601_rs_hdf5_224/rebot_b601_rs
-  norm_stats_path: data/rebot_b601_rs_hdf5_224/rebot_b601_stats_proprio7.json
+    rebot_b601_rs: data/rebot_b601_rs_red_green/rebot_b601_rs
+  norm_stats_path: data/rebot_b601_rs_red_green/rebot_b601_stats_proprio7.json
   data_mode: clean
   camera_names:
   - main
   - wrist
+  # Images are already letterboxed on disk. Only live inputs need padding.
+  resize_mode: letterbox
   image_size:
   - 224
   - 224
@@ -20,7 +22,7 @@ model:
   vision_encoder:
     type: resnet18
     pretrained: true
-    unfreeze_epoch: 20
+    unfreeze_epoch: 30
   adapter:
     query_num: 1
     depth: 3
@@ -43,14 +45,14 @@ model:
     - 1024
     - 1024
 training:
-  batch_size: 48
-  epochs: 50
-  save_interval_epoch: 5
-  warmup_steps: 500
-  vision_learning_rate: 5.0e-05
+  batch_size: 192
+  epochs: 45
+  save_interval_epoch: 4
+  warmup_steps: 1000
+  vision_learning_rate: 0.0001
   action_learning_rate: 0.0001
   future_feature_learning_rate: 0.0001
-  lr_min: 2.0e-05
+  lr_min: 4.0e-05
   weight_decay: 0.01
   betas:
   - 0.9
@@ -63,11 +65,11 @@ training:
   use_action_mask: true
 inference:
   render_resolution: 224
-  action_execution_horizon: 8
+  action_execution_horizon: 9
   binarize_gripper: false
 system:
-  num_workers: 4
+  num_workers: 8
   persistent_workers: true
-  prefetch_factor: 4
-  hdf5_cache_size: 16
+  prefetch_factor: 8
+  hdf5_cache_size: 8
   pin_memory: true

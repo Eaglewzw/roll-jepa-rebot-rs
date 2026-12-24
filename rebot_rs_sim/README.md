@@ -2,13 +2,13 @@
 
 从仓库根目录运行。环境依赖 MuJoCo、NumPy 和 OpenCV，评估另需仓库的部署推理依赖。本次使用 MuJoCo 3.17.0 和 EGL。
 
+主任务 `0` 为红叠绿。目前没有新训练的策略权重。可在准备好新数据后执行下面的正运动学检查，只核对示范几何，不加载策略。
+
 ```bash
-.venv/bin/python rebot_rs_sim/run_sim_eval.py \
-  --checkpoint results/exp03_delta_spatial_aug20/checkpoint_epoch_3_infer.pt \
-  --task 0 --camera_profile early --max_steps 320 \
-  --output_json experiments/scene_alignment/exp03_task0.json \
-  --output_video experiments/scene_alignment/exp03_task0.mp4
+.venv/bin/python rebot_rs_sim/run_sim_eval.py --verify_fk
 ```
+
+[场景文件](rebot_b601_rs_scene.xml) 直接包含 [官方 RS 机械臂模型](official_rs/mjcf/rs_arm.xml)。工作台、积木和图像合成由本工程提供。后续闭环结果默认写入 `runs/sim/`。
 
 ## 机位与渲染
 
@@ -19,7 +19,7 @@
 | `late` | 从原始轨迹 20 开始的另一组主相机机位 |
 | `native` | 使用当前场景的 MuJoCo 原生渲染，关闭训练纹理合成和附加外观细节 |
 
-Python 环境默认使用 `ReBotRSMuJoCoEnv(camera_profile="early")`。两个机位都输出 `main` 和 `wrist` 两路 640×480 RGB，推理端按训练流程缩至 224×224。控制周期是 40 ms 仿真时间，实际渲染速度取决于设备。
+Python 环境默认使用 `ReBotRSMuJoCoEnv(camera_profile="early")`。两个机位都输出 `main` 和 `wrist` 两路 640×480 RGB，推理端按训练流程等比缩到 224×168，上下各补 28 行灰边。控制周期是 40 ms 仿真时间，实际渲染速度取决于设备。
 
 - 主相机固定。两个机位分别使用训练视频中去除活动右臂和积木后的静态背景，包括桌面、窗户、固定左臂和线缆。改变主相机位置或画幅时需要重新标定背景。
 - 腕部在 UVC32 安装位置基础上拟合光轴、位置和视场角。桌纹和窗景按当前相机姿态投影到世界坐标系的平面上。窗外景物使用平面近似，视野超出参考范围时会有重复纹理。
@@ -35,6 +35,6 @@ Python 环境默认使用 `ReBotRSMuJoCoEnv(camera_profile="early")`。两个机
 .venv/bin/python rebot_rs_sim/check_alignment.py
 ```
 
-验证脚本使用当前 11 条原色验证示范，均属于 late 机位。在开始到首次闭爪之间，每条取 5 个姿态，用同帧真实关节值摆放机械臂。仅为比对图像，依据闭爪与后续开爪时的正运动学近似两块积木初始 XY，朝向保持默认值。该方法不用于策略闭环。输出目录 `experiments/scene_alignment/validation/` 包含逐帧对照图和 `metrics.json`，每张图依次为真机主相机、仿真主相机、真机腕部、仿真腕部。
+验证脚本使用当前 11 条红叠绿验证示范，均属于 late 机位。在开始到首次闭爪之间，每条取 5 个姿态，用同帧真实关节值摆放机械臂。仅为比对图像，依据闭爪与后续开爪时的正运动学近似两块积木初始 XY，朝向保持默认值。该方法不用于策略闭环。输出目录 `runs/sim/alignment/` 包含逐帧对照图和 `metrics.json`，每张图依次为真机主相机、仿真主相机、真机腕部、仿真腕部。
 
-误差为 224×224 RGB 图像逐通道的平均绝对差，范围为 0–255。背景占比较高，建议同时查看腕部下半幅和积木位置。该指标不衡量抓取成功率。
+误差为 RGB 图像逐通道的平均绝对差，范围为 0–255。验证工具根据 LetterBox 灰边位置仅计算 224×168 有效区域。背景占比较高，建议同时查看腕部下半幅和积木位置。该指标不衡量抓取成功率。

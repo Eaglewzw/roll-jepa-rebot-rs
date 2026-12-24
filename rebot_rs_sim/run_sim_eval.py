@@ -1,23 +1,8 @@
 #!/usr/bin/env python3
 """25Hz Closed-Loop MuJoCo Simulation Evaluation for ReBot B601 RS (Roll-JEPA).
 
-Reuses the exact deployment inference pipeline from `rebot_rs_deploy/`:
-  - RollJEPAReBotPolicyRunner (create_jepa_model + INTER_AREA 224x224 + denormalize_action)
-  - resolve_task_id (task_id / slug / EN / ZH resolution)
-  - ActionChunkController (open-loop horizon queue or temporal ensembling)
-  - JointSafetyGuard (7D per-step delta limits & software joint limits)
-
-Usage examples:
-  1) Verify MuJoCo FK alignment against real episode_000000.hdf5:
-     .venv/bin/python rebot_rs_sim/run_sim_eval.py --verify_fk
-
-  2) Run 25Hz closed-loop policy rollout in MuJoCo and record dual-camera MP4:
-     .venv/bin/python rebot_rs_sim/run_sim_eval.py \
-       --checkpoint checkpoints/<run>/checkpoint_epoch_50.pt \
-       --task 0 \
-       --max_steps 150 \
-       --output_video rebot_rs_sim/rollout_task0.mp4 \
-       --output_json rebot_rs_sim/rollout_task0.json
+Use --verify_fk to check kinematics against the first recorded episode.
+See rebot_rs_sim/README.md for camera profiles and rollout examples.
 """
 
 from __future__ import annotations
@@ -26,7 +11,6 @@ import argparse
 import glob
 import json
 import logging
-import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -42,6 +26,7 @@ import cv2
 import numpy as np
 from omegaconf import OmegaConf
 
+from utils.run_paths import RUNS, new_run, training_dir
 from infer_rebot_rs import (
     ActionChunkController,
     RollJEPAReBotPolicyRunner,
@@ -130,14 +115,14 @@ def parse_block_colors_from_instruction(instruction: str) -> tuple[str, str]:
     found.sort(key=lambda item: item[0])
     if len(found) >= 2:
         return found[0][1], found[1][1]
-    return "light_blue", "green"
+    return "red", "green"
 
 
 def find_default_episode0_hdf5() -> Path | None:
     pattern = str(
         REPO_ROOT
         / "data"
-        / "rebot_b601_rs_hdf5_224"
+        / "rebot_b601_rs_red_green"
         / "rebot_b601_rs"
         / "**"
         / "episode_00000.hdf5"
@@ -271,7 +256,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--policy_config", type=Path, default=None, help="Path to training config_roll_jepa.yaml")
     parser.add_argument("--task_mapping", type=Path, default=None, help="Path to task_mapping.json")
     parser.add_argument("--norm_stats", type=Path, default=None, help="Optional override for normalization stats JSON")
-    parser.add_argument("--task", type=str, default="0", help="Task ID (0~19), slug, EN or ZH name (default: 0)")
+    parser.add_argument("--task", type=str, default="0", help="Task ID (0, red on green), slug, EN or ZH name (default: 0)")
     parser.add_argument("--camera_profile", choices=("auto", "early", "late", "native"), default="auto",
                         help="Training room 0–19 (early), 20+ (late), or plain MuJoCo (native)")
     parser.add_argument("--src_color", type=str, default=None, help="Override source block color")
@@ -293,6 +278,14 @@ def main() -> None:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
     args = build_arg_parser().parse_args()
+    if args.output_json is None:
+        if args.output_video is not None:
+            args.output_json = args.output_video.with_suffix(".json")
+        else:
+            run = new_run(RUNS / "sim", "fk" if args.verify_fk else "sim")
+            args.output_json = run / "results.json"
+            if not args.verify_fk:
+                args.output_video = run / "rollout.mp4"
     profile = args.camera_profile
     if profile == "auto":
         profile = "early"
@@ -330,8 +323,8 @@ def main() -> None:
 
         if args.policy_config is not None:
             policy_cfg_path = resolve_repo_path(args.policy_config)
-        elif (ckpt_path.parent / "config_roll_jepa.yaml").is_file():
-            policy_cfg_path = ckpt_path.parent / "config_roll_jepa.yaml"
+        elif (training_dir(ckpt_path) / "config_roll_jepa.yaml").is_file():
+            policy_cfg_path = training_dir(ckpt_path) / "config_roll_jepa.yaml"
         else:
             policy_cfg_path = resolve_repo_path(
                 deploy_cfg.get("model_defaults", {}).get(
@@ -344,7 +337,7 @@ def main() -> None:
             if args.task_mapping is not None
             else resolve_repo_path(
                 deploy_cfg.get("model_defaults", {}).get(
-                    "task_mapping", "data/rebot_b601_rs_hdf5_224/task_mapping.json"
+                    "task_mapping", "data/rebot_b601_rs_red_green/task_mapping.json"
                 )
             )
         )

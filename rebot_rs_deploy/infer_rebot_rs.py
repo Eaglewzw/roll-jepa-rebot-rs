@@ -1,38 +1,7 @@
 #!/usr/bin/env python3
-"""Standalone 25Hz Real-Robot Inference & Safety Validation for Seeed Studio ReBot B601 RS (Roll-JEPA).
+"""ReBot B601 RS single-task deployment. Use --mode selftest for offline checks.
 
-Progressive verification workflow:
-  1) Offline self-test (no robot / no camera):
-     .venv/bin/python rebot_rs_deploy/infer_rebot_rs.py \
-       --mode selftest \
-       --checkpoint results/exp02_recolor_20pairs/checkpoint_epoch_4_infer.pt \
-       --task 0
-
-  2) Dual-camera check (verifies MAIN vs WRIST assignment, FPS, and inter-camera skew):
-     .venv/bin/python rebot_rs_deploy/infer_rebot_rs.py \
-       --mode camera --seconds 5 --save_image logs/camera_check.jpg
-
-  3) Read-only hardware preview (reads CAN feedback + cameras + runs policy & safety guard; NEVER enables motors):
-     .venv/bin/python rebot_rs_deploy/infer_rebot_rs.py \
-       --mode preview \
-       --checkpoint results/exp02_recolor_20pairs/checkpoint_epoch_4_infer.pt \
-       --task "将浅蓝色方块叠放到绿色方块上" --seconds 10
-
-  4) Real CAN/MIT deployment:
-     # 4a) Staging-only check (home -> initial_q -> 3s hold -> return_to_zero -> disable):
-     .venv/bin/python rebot_rs_deploy/infer_rebot_rs.py --mode mit --initial_only --seconds 3
-
-     # 4b) Conservative trial run (5 deg arm / 30 mm TCP / 5 mm/step caps):
-     .venv/bin/python rebot_rs_deploy/infer_rebot_rs.py \
-       --mode mit --trial \
-       --checkpoint results/exp02_recolor_20pairs/checkpoint_epoch_4_infer.pt \
-       --task "将浅蓝色方块叠放到绿色方块上"
-
-     # 4c) Full closed-loop rollout (1st Ctrl+C = smooth return-to-zero; 2nd Ctrl+C = immediate disable):
-     .venv/bin/python rebot_rs_deploy/infer_rebot_rs.py \
-       --mode mit \
-       --checkpoint results/exp02_recolor_20pairs/checkpoint_epoch_4_infer.pt \
-       --task "将浅蓝色方块叠放到绿色方块上"
+The default MIT mode can move the physical arm. See README.md before hardware use.
 """
 
 from __future__ import annotations
@@ -66,12 +35,14 @@ import torch
 from omegaconf import OmegaConf
 
 from models.policy import create_jepa_model
+from utils.rebot_images import prepare_camera
 from robot_interface import (
     JOINT_NAMES,
     MockReBotRSInterface,
     create_robot_interface,
 )
 from safety_guard import HardwareFault, ReBotSafetyGuard, TargetLimit
+from utils.run_paths import RUNS, new_run, training_dir
 from utils.training import validate_proprio_mode
 
 logger = logging.getLogger("rebot_rs_deploy")
@@ -109,18 +80,6 @@ def resolve_repo_path(path_str: str | Path) -> Path:
     if candidate.exists():
         return candidate
     return path
-
-
-def resize_rgb_inter_area(rgb: np.ndarray, image_size: tuple[int, int]) -> np.ndarray:
-    """Resize RGB HWC uint8 image to (width, height) using INTER_AREA when downsampling."""
-    width, height = int(image_size[0]), int(image_size[1])
-    if rgb.ndim != 3 or rgb.shape[2] != 3:
-        raise ValueError(f"Expected HWC RGB frame, got shape {rgb.shape}")
-    if (rgb.shape[1], rgb.shape[0]) == (width, height):
-        return np.ascontiguousarray(rgb)
-    shrinking = width <= rgb.shape[1] and height <= rgb.shape[0]
-    interp = cv2.INTER_AREA if shrinking else cv2.INTER_LINEAR
-    return np.ascontiguousarray(cv2.resize(rgb, (width, height), interpolation=interp))
 
 
 def _extract_ordered_en_colors_from_zh(text: str) -> list[str]:
@@ -163,6 +122,8 @@ def resolve_task_id(
     slug_to_instr = {t["task_slug"]: t.get("instruction", t["task_slug"]) for t in tasks_meta}
 
     query_str = str(task_query).strip()
+    if not query_str:
+        raise ValueError("Expected task 0 (red on green)")
 
     # 1. Integer task_id (0..N-1)
     if re.fullmatch(r"\d+", query_str):
@@ -201,7 +162,7 @@ def resolve_task_id(
         options = "\n".join(f"  [{tid}] {slug} ({instr})" for tid, slug, instr in matches)
         raise ValueError(f"Ambiguous --task '{task_query}'. Matching tasks:\n{options}")
 
-    # 4. Chinese instruction color-order matching (e.g. "将浅蓝色方块叠放到绿色方块上")
+    # 4. Chinese instruction color-order matching (e.g. "把红色方块移到绿色方块上")
     en_colors = _extract_ordered_en_colors_from_zh(query_str)
     if len(en_colors) >= 2:
         src_color, dst_color = en_colors[0], en_colors[1]
@@ -459,7 +420,7 @@ class SyntheticCameraSource:
         self._step = 0
 
     def open(self) -> None:
-        logger.info("[DRY-RUN] Using SyntheticCameraSource (640x480 RGB -> 224x224 INTER_AREA).")
+        logger.info("[DRY-RUN] Using SyntheticCameraSource: %s", self.shapes)
 
     def read_synced_frames(
         self,
@@ -488,6 +449,9 @@ class HDF5ReplaySource:
         self.hdf5_path = hdf5_path
         self.camera_names = camera_names
         self._h5 = h5py.File(hdf5_path, "r")
+        if self._h5.attrs.get("resize_mode") != "letterbox":
+            self._h5.close()
+            raise ValueError("Replay requires a LetterBox HDF5 episode")
         self.proprio = self._h5["proprio"][:].astype(np.float32)
         self.gt_action = self._h5["action"][:].astype(np.float32)
         self.length = int(self.proprio.shape[0])
@@ -530,16 +494,23 @@ class RollJEPAReBotPolicyRunner:
         self.checkpoint_path = checkpoint_path
         self.policy_config = OmegaConf.load(policy_config_path)
 
-        # Standalone support: use external JSON if present, else restore norm stats from checkpoint buffers
-        resolved_stats: Path | None = None
+        # The checkpoint contains the whole backbone, so inference needs no download.
+        self.policy_config.model.vision_encoder.pretrained = False
         if norm_stats_path is not None:
             resolved_stats = resolve_repo_path(norm_stats_path)
             if not resolved_stats.is_file():
                 raise FileNotFoundError(f"Requested --norm_stats JSON not found: {resolved_stats}")
         else:
             cfg_stats = resolve_repo_path(self.policy_config.dataset.norm_stats_path)
-            if cfg_stats.is_file():
+            packaged_stats = training_dir(checkpoint_path) / cfg_stats.name
+            if packaged_stats.is_file():
+                resolved_stats = packaged_stats
+            elif cfg_stats.is_file():
                 resolved_stats = cfg_stats
+            else:
+                raise FileNotFoundError(
+                    f"Missing {cfg_stats.name}. Package it beside the checkpoint or pass --norm_stats."
+                )
 
         if device_str:
             self.device = torch.device(device_str)
@@ -549,12 +520,18 @@ class RollJEPAReBotPolicyRunner:
 
         checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
         validate_proprio_mode(self.policy_config, checkpoint)
+        if (tuple(self.policy_config.dataset.camera_names) != ("main", "wrist")
+                or self.policy_config.dataset.get("resize_mode") != "letterbox"
+                or tuple(self.policy_config.dataset.image_size) != (224, 224)):
+            raise ValueError("Expected main/wrist LetterBox inputs at 224x224")
+        if list(checkpoint["task_names"]) != ["task_00_stack_the_red_block_on_the_green_block"]:
+            raise ValueError("Expected a single red-on-green checkpoint")
         self.task_names: list[str] = list(checkpoint["task_names"])
 
         self.model = create_jepa_model(
             self.policy_config,
             self.task_names,
-            str(resolved_stats) if resolved_stats is not None else None,
+            str(resolved_stats),
         )
         self.model.load_state_dict(checkpoint["model_state_dict"])
 
@@ -583,7 +560,7 @@ class RollJEPAReBotPolicyRunner:
             checkpoint_path,
             self.device,
             self.use_bf16,
-            str(resolved_stats) if resolved_stats is not None else "checkpoint-buffers",
+            str(resolved_stats),
             self.camera_names,
             self.action_chunk_size,
             len(self.task_names),
@@ -598,10 +575,10 @@ class RollJEPAReBotPolicyRunner:
         """Run one forward pass and return (chunk_deg [T, 7], latency_ms)."""
         t0 = time.perf_counter()
 
-        chw_images = []
-        for cam in self.camera_names:
-            resized = resize_rgb_inter_area(rgb_frames[cam], self.image_size)
-            chw_images.append(np.ascontiguousarray(resized.transpose(2, 0, 1)))
+        chw_images = [
+            prepare_camera(rgb_frames[cam], cam, self.image_size)
+            for cam in self.camera_names
+        ]
         pixel_values = (
             torch.from_numpy(np.stack(chw_images, axis=0))
             .unsqueeze(0)
@@ -636,9 +613,7 @@ def _make_session_dir(
 ) -> Path:
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     folder = f"{ts}_{tag}" if tag else ts
-    session_dir = log_root / mode / folder
-    session_dir.mkdir(parents=True, exist_ok=True)
-    return session_dir
+    return new_run(log_root / mode, folder)
 
 
 def _append_session_csv(log_root: Path, row: Mapping[str, Any]) -> None:
@@ -728,8 +703,8 @@ class _AsyncDualVideoRecorder:
 def _resolve_policy_config(args: argparse.Namespace, deploy_cfg: dict[str, Any], ckpt_path: Path) -> Path:
     if args.policy_config is not None:
         return resolve_repo_path(args.policy_config)
-    if (ckpt_path.parent / "config_roll_jepa.yaml").is_file():
-        return ckpt_path.parent / "config_roll_jepa.yaml"
+    if (training_dir(ckpt_path) / "config_roll_jepa.yaml").is_file():
+        return training_dir(ckpt_path) / "config_roll_jepa.yaml"
     return resolve_repo_path(
         deploy_cfg.get("model_defaults", {}).get(
             "policy_config", "configs/rebot_b601_dual_roll_jepa.yaml"
@@ -860,8 +835,9 @@ def run_camera_check(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> No
         float(np.percentile(skews, 95)) if skews else 0.0,
         float(np.max(skews)) if skews else 0.0,
     )
-    if last_frames is not None and args.save_image is not None:
-        out_path = resolve_repo_path(args.save_image)
+    if last_frames is not None:
+        out_path = (resolve_repo_path(args.save_image) if args.save_image is not None
+                    else _make_session_dir("camera", args.log_dir) / "camera_check.jpg")
         out_path.parent.mkdir(parents=True, exist_ok=True)
         vis = _compose_dual_preview(last_frames, skews[-1] if skews else 0.0)
         cv2.imwrite(str(out_path), cv2.cvtColor(vis, cv2.COLOR_RGB2BGR))
@@ -922,7 +898,7 @@ def run_preview(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> None:
         if args.dry_run
         else DualCameraCapture(deploy_cfg.get("cameras", {}), policy.camera_names)
     )
-    model_tag = f"{ckpt_path.parent.name}_task{task_id:02d}"
+    model_tag = f"{training_dir(ckpt_path).name}_task{task_id:02d}"
     session_dir = _make_session_dir("preview", Path(args.log_dir), tag=model_tag)
     pred_log_f = (session_dir / "predictions.jsonl").open("w", encoding="utf-8")
     recorder: _AsyncDualVideoRecorder | None = None
@@ -1094,7 +1070,7 @@ def run_mit_or_dry_run(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> 
         if args.task_mapping is not None
         else resolve_repo_path(
             deploy_cfg.get("model_defaults", {}).get(
-                "task_mapping", "data/rebot_b601_rs_hdf5_224/task_mapping.json"
+                "task_mapping", "data/rebot_b601_rs_red_green/task_mapping.json"
             )
         )
     )
@@ -1111,7 +1087,9 @@ def run_mit_or_dry_run(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> 
     replay_source: HDF5ReplaySource | None = None
     camera_source: DualCameraCapture | SyntheticCameraSource | None = None
     if args.replay_hdf5 is not None:
-        replay_source = HDF5ReplaySource(resolve_repo_path(args.replay_hdf5), policy.camera_names)
+        replay_source = HDF5ReplaySource(
+            resolve_repo_path(args.replay_hdf5), policy.camera_names,
+        )
     elif args.dry_run:
         camera_source = SyntheticCameraSource(deploy_cfg.get("cameras", {}), policy.camera_names)
     else:
@@ -1122,7 +1100,7 @@ def run_mit_or_dry_run(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> 
         if replay_source is not None and replay_source.task_slug:
             task_query = replay_source.task_slug
         else:
-            raise ValueError("Please specify --task (task_id 0~19, task_slug, EN or ZH name).")
+            raise ValueError("Please specify --task (task_id 0, red on green, task_slug, EN or ZH name).")
     model_task_id, task_slug, task_instr = resolve_task_id(
         task_query=task_query,
         ckpt_task_names=policy.task_names,
@@ -1162,7 +1140,7 @@ def run_mit_or_dry_run(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> 
         temporal_ensemble_alpha=alpha,
     )
 
-    model_tag = f"{ckpt_path.parent.name}_task{model_task_id:02d}"
+    model_tag = f"{training_dir(ckpt_path).name}_task{model_task_id:02d}"
     session_dir = _make_session_dir("dry_run" if args.dry_run else "mit", Path(args.log_dir), tag=model_tag)
     video_path = session_dir / "dual_cam.mp4"
     recorder: _AsyncDualVideoRecorder | None = None
@@ -1174,7 +1152,7 @@ def run_mit_or_dry_run(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> 
         json.dumps(
             {
                 "mode": "dry_run" if args.dry_run else "mit",
-                "model": ckpt_path.parent.name,
+                "model": training_dir(ckpt_path).name,
                 "checkpoint": str(ckpt_path),
                 "task_id": model_task_id,
                 "task_slug": task_slug,
@@ -1490,7 +1468,7 @@ def run_mit_or_dry_run(args: argparse.Namespace, deploy_cfg: dict[str, Any]) -> 
             {
                 "timestamp": datetime.now().isoformat(timespec="seconds"),
                 "mode": "dry_run" if args.dry_run else "mit",
-                "model": ckpt_path.parent.name,
+                "model": training_dir(ckpt_path).name,
                 "task_id": model_task_id,
                 "task_slug": task_slug,
                 "steps": step_idx,
@@ -1534,7 +1512,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--task",
         type=str,
         default=None,
-        help="Task ID (0~19), task_slug, English instruction, or Chinese instruction.",
+        help="Task ID (0, red on green), task_slug, English instruction, or Chinese instruction.",
     )
     parser.add_argument("--main_camera", type=str, default=None, help="Override main camera device path.")
     parser.add_argument("--wrist_camera", type=str, default=None, help="Override wrist camera device path.")
@@ -1571,9 +1549,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--skip_move_to_initial", action="store_true")
     parser.add_argument("--device", type=str, default=None)
     parser.add_argument("--log_interval", type=int, default=25)
-    parser.add_argument("--log_dir", type=Path, default=REPO_ROOT / "runs" / "deploy")
+    parser.add_argument("--log_dir", type=Path, default=RUNS / "real")
     parser.add_argument("--no_record_video", action="store_true", help="Disable automatic dual_cam.mp4 recording.")
-    parser.add_argument("--save_image", type=Path, default=REPO_ROOT / "runs" / "deploy" / "camera_check.jpg")
+    parser.add_argument("--save_image", type=Path, default=None)
     parser.add_argument("--show", action="store_true", help="Show live MAIN | WRIST OpenCV window in camera/preview/mit modes.")
     return parser
 

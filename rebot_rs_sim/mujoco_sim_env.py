@@ -231,7 +231,7 @@ class ReBotRSMuJoCoEnv:
 
     def reset(
         self,
-        src_color: str = "light_blue",
+        src_color: str = "red",
         tgt_color: str = "green",
         init_q_deg: Sequence[float] | None = None,
         src_pos: Sequence[float] | None = None,

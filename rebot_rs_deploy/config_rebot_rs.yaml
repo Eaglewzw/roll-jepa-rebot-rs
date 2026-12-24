@@ -168,5 +168,4 @@ official_ik:
 
 model_defaults:
   policy_config: configs/rebot_b601_dual_roll_jepa.yaml
-  task_mapping: data/rebot_b601_rs_hdf5_224/task_mapping.json
-  norm_stats: data/rebot_b601_rs_hdf5_224/rebot_b601_stats_proprio7.json
+  task_mapping: data/rebot_b601_rs_red_green/task_mapping.json

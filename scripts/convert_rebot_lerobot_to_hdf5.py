@@ -16,6 +16,7 @@ import pandas as pd
 from tqdm import tqdm
 
 from scripts.calculate_stats_roll_jepa import summarize
+from utils.rebot_images import resize_rgb
 
 CAMERA_MAP = {
     "main": "observation.images.main",
@@ -74,6 +75,7 @@ class SequentialVideoReader:
         to_timestamp: float,
         expected_length: int,
         image_size: tuple[int, int],
+        resize_mode: str = "letterbox",
     ) -> np.ndarray:
         key, cap = self._get_cap(video_key, chunk_index, file_index)
         start_frame = int(round(float(from_timestamp) * self.fps))
@@ -106,9 +108,7 @@ class SequentialVideoReader:
                     f"{video_key} shard {key}: EOF at frame {i}/{expected_length} (cursor={cursor})"
                 )
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-            if rgb.shape[1] != width or rgb.shape[0] != height:
-                rgb = cv2.resize(rgb, (width, height), interpolation=cv2.INTER_AREA)
-            frames[i] = rgb
+            frames[i] = resize_rgb(rgb, image_size, resize_mode)
             cursor += 1
 
         self._cursors[key] = cursor
@@ -157,8 +157,16 @@ def convert_dataset(
     image_size: tuple[int, int] = (224, 224),
     compression: str = "lzf",
     min_episodes_for_val: int = 3,
+    resize_mode: str = "letterbox",
 ):
     info = json.loads((input_dir / "meta" / "info.json").read_text(encoding="utf-8"))
+    sizes = {tuple(info["features"][key]["shape"][1::-1]) for key in CAMERA_MAP.values()}
+    if len(sizes) != 1:
+        raise ValueError("Expected matching main and wrist source dimensions")
+    source_size = sizes.pop()
+    existing = output_root / "task_mapping.json"
+    if existing.exists() and json.loads(existing.read_text()).get("resize_mode", "stretch") != resize_mode:
+        raise ValueError(f"Different resize mode in {output_root}. Choose a separate output directory.")
     fps = float(info["fps"])
     task_id_to_instruction = load_tasks(input_dir)
 
@@ -245,6 +253,7 @@ def convert_dataset(
                     to_timestamp=float(ep_row[f"videos/{video_key}/to_timestamp"]),
                     expected_length=length,
                     image_size=image_size,
+                    resize_mode=resize_mode,
                 )
 
             out_dir = suite_dir / task_slug / split_name / "data"
@@ -269,6 +278,8 @@ def convert_dataset(
                 h5f.attrs["task_slug"] = task_slug
                 h5f.attrs["instruction"] = task_id_to_instruction[t_idx]
                 h5f.attrs["split"] = split_name
+                h5f.attrs["resize_mode"] = resize_mode
+                h5f.attrs["source_size"] = source_size
 
             if split_name == "demo_clean":
                 train_actions.append(action)
@@ -332,6 +343,8 @@ def convert_dataset(
         "joint_names": JOINT_NAMES,
         "camera_names": list(CAMERA_MAP.keys()),
         "image_size": list(image_size),
+        "resize_mode": resize_mode,
+        "source_size": list(source_size),
         "total_tasks": len(tasks_meta),
         "train_episode_count": len(train_ep_ids),
         "val_episode_count": len(val_ep_ids),
@@ -362,20 +375,25 @@ def main():
     parser.add_argument(
         "--output_root",
         type=Path,
-        default=Path("data/rebot_b601_rs_hdf5_224"),
+        default=None,
     )
     parser.add_argument("--suite_name", default="rebot_b601_rs")
     parser.add_argument("--image_width", type=int, default=224)
     parser.add_argument("--image_height", type=int, default=224)
+    parser.add_argument("--resize_mode", choices=["letterbox"], default="letterbox")
     parser.add_argument("--compression", default="lzf", choices=["lzf", "gzip", "none"])
     parser.add_argument("--min_episodes_for_val", type=int, default=3)
     args = parser.parse_args()
 
+    output_root = args.output_root
+    if output_root is None:
+        output_root = Path("data/rebot_b601_rs_hdf5_224_letterbox")
     convert_dataset(
         input_dir=args.input_dir,
-        output_root=args.output_root,
+        output_root=output_root,
         suite_name=args.suite_name,
         image_size=(args.image_width, args.image_height),
+        resize_mode=args.resize_mode,
         compression=args.compression,
         min_episodes_for_val=args.min_episodes_for_val,
     )

@@ -2,106 +2,72 @@
 
 # 🤖 Roll-JEPA for ReBot B601 RS
 
-**Seeed Studio ReBot B601 RS 双目 Roll-JEPA 训练与 25Hz 真机部署**
+**双相机 · 红色方块叠到绿色方块上 · 单任务**
 
-[![Robot](https://img.shields.io/badge/Robot-Seeed%20ReBot%20B601%20RS-0ea5e9?style=flat-square)](https://www.seeedstudio.com/)
-[![Dataset](https://img.shields.io/badge/Dataset-LeRobot%20v3.0-f59e0b?style=flat-square)](https://huggingface.co/datasets/Wangzhaowu/rebot_b601_rs_single_arm_block_stacking)
-[![Control](https://img.shields.io/badge/Control-25Hz%207--DoF%20MIT%20%2B%20Official%20IK-10b981?style=flat-square)](#5-部署方案)
-[![Upstream](https://img.shields.io/badge/Based%20on-Roll--JEPA-6366f1?style=flat-square)](https://github.com/teee000/Roll-JEPA)
+[原生 Roll-JEPA](https://github.com/teee000/Roll-JEPA/tree/e8c281cbd64df4fc33ad97173752befaac7a69e2) · [原始示范](https://huggingface.co/datasets/Wangzhaowu/rebot_b601_rs_single_arm_block_stacking) · [异机交接](DEPLOYMENT_HANDOFF_ZH.md) · [MuJoCo](rebot_rs_sim/README.md) · [实机接口](rebot_rs_deploy/README.md)
 
 </div>
 
 ---
 
-## 1. 🦾 机械臂平台
+> **当前进度**　仓库统一使用 `main`。当前任务编号为 `0`，只学习抓取红块并放到绿块上。保留 60 条原始示范，另生成一套红叠绿数据。尚未开始本轮训练，没有可用于该任务的新权重、闭环评测或真机成功率。
 
-| 项目 | 参数 |
-| :--- | :--- |
-| **型号** | Seeed Studio **ReBot B601 RS**（右臂 `rebot_b601_rs_right`） |
-| **自由度** | 6-DoF 机械臂 + 1-DoF 平行夹爪（`shoulder_pan`, `shoulder_lift`, `elbow_flex`, `wrist_flex`, `wrist_yaw`, `wrist_roll`, `gripper`） |
-| **控制空间** | 7D **绝对关节角（degrees）**；夹爪 `0.0° ~ 310.12°`（不二值化） |
-| **驱动通信** | `SocketCAN`（`can0`）· **MIT 模式** · 25Hz 闭环 |
-| **双目相机** | `main`（全局）+ `wrist`（腕部），`640×480` → `224×224` RGB |
+## 1. 🦾 平台与动作
 
----
+| 项目 | 内容 |
+| --- | --- |
+| 平台 | Seeed Studio ReBot B601 RS 右臂，六个关节和连续夹爪 |
+| 观测 | 主相机 `main`、腕相机 `wrist`、7 维关节读数，单位为度 |
+| 数据频率 | 25 Hz，两个机位共用同一时间轴 |
+| 任务 | `task_00_stack_the_red_block_on_the_green_block`，模型只接受任务 ID 0 |
+| 动作 | 每次预测 16 × 7 个绝对角度，包含夹爪。实机与仿真控制配置单独管理执行长度 |
 
-## 2. 🧠 网络架构（Exp 03 双目独立编码 + SpatialSoftmax + 抗捷径）
+## 2. 🧠 官方训练实现
 
-`main` 与 `wrist` 采用**两套独立视觉编码器**（ResNet-18 + 2D SinCos 位置编码 + 64 通道 SpatialSoftmax + 4-Query Adapter）经跨视角 Self-Attention 输出 `768D` 潜变量；前 6 维臂关节预测相对增量 `Δq`（内部自动还原为绝对角）、第 7 维夹爪保持绝对角，训练时经 4 步 BPTT 对齐未来潜变量，**推理时丢弃预测器（9.5 ms）**。
+![共享编码器与未来特征预测](assets/dual_cam_training_arch.svg)
 
-![Exp 03 双目网络架构](assets/exp03_network_arch.svg)
+训练入口、数据加载器、图像预处理、模型、损失和训练工具直接使用上游提交 `e8c281c` 的文件。两路图像共用 ResNet-18 和适配器，各输出 384 维特征。模型将它们与任务嵌入、当前关节状态拼接，预测动作。训练时还用动作分四步预测未来视觉特征。
 
-<details>
-<summary>查看 Exp 01 / Exp 02 基础共享编码器训练架构图</summary>
+[ReBot 配置](configs/rebot_b601_dual_roll_jepa.yaml) 继承官方 `libero_unfreeze30_roll_jepa.yaml` 的模型和训练参数，仅替换数据套件、路径、双相机并注明 LetterBox。官方配置中的训练参数是待讨论的模板，未根据硬件或本次示范量确定。未引入相机随机遮挡、本体扰动、增量动作、额外夹爪加权或自定义双门禁。
 
-![双目 Roll-JEPA 基础训练架构](assets/dual_cam_training_arch.svg)
+## 3. 📦 数据组成
 
-</details>
+| 划分 | 示范 | 同步时间步 | 用途 |
+| --- | ---: | ---: | --- |
+| `demo_clean` | 49 | 29,107 | 唯一训练来源和归一化统计来源 |
+| `demo_val` | 11 | 6,078 | 保留原分组，同样统一为红叠绿 |
+| 合计 | 60 | 35,185 | 70,370 张双机位图像，每条轨迹只保留一份 |
 
----
+- `data/rebot_b601_rs_single_arm_block_stacking/` 是原始 LeRobot 数据，包含真实视频、Parquet 和元数据。转换程序只读该目录。
+- `data/rebot_b601_rs_red_green/` 是新数据集。55 条重新配色，原本就是红叠绿的 5 条保持图像不变。每条轨迹沿用原始编号、状态和动作。多块场景对干扰块做互斥映射，避免目标色冲突。
+- 两个机位从 640×480 等比缩小到 224×168，上下各补 28 行 RGB `(114,114,114)`。训练直接读取已补边的 224×224 RGB，单条观测形状 `[2,3,224,224]`。实机和仿真在 [ReBot 输入模块](utils/rebot_images.py) 中补边。HDF5 回放不重复补边。
+- 打开本机 `data/rebot_b601_rs_red_green/review/index.html` 逐帧查看 60 条对照视频。左侧原配色，右侧目标配色，上排主相机，下排腕相机。`review/quality/` 存放独立审核结果。MP4 用于目视复查，数值检查直接读取 HDF5。
 
-## 3. 🚀 真机部署框架
+### 本批数据的检查结果
 
-独立部署工程位于 [`rebot_rs_deploy/`](rebot_rs_deploy/)：策略主路径直出 7D 关节角；笛卡尔/末端需求严格走 **官方 IK**（严禁自写 IK）；所有指令经 `JointSafetyGuard` 限幅下发。
+2026 年 12 月 24 日对 `red_green_letterbox_v1` 复验。逐文件检查 60 条双机位画面、分割、任务、动作、本体和灰边。另检查 8,841 帧搬运画面、1,856 帧主相机和 2,115 帧腕相机接触画面，以及 14 个干扰块。EP26 第 136、137 帧触发原色检测，放大复核后确认是保留的桌面木纹。最终未留待处理告警。审核覆盖关键位置和时间段，不能保证每个像素都完全无混色。
 
-![ReBot B601 RS 25Hz 真机部署架构](assets/rebot_rs_deploy_arch.svg)
+60 个对照视频均按 25 FPS 完整解码并核对总帧数。复核可查看本地 `review/quality/summary.json` 和逐条图像。仓库仅保留数据处理、检查脚本和说明。
 
----
+## 4. 🔍 数据复现与审核
 
-## 4. 📦 数据来源与训练
+以下命令仅用于**全新数据目录**。已有审核数据的机器直接查看审核页，不要原地覆盖。Git 仓库不包含原始视频、转换后的 HDF5 或本地审核视频。
 
-* **数据集**：[`Wangzhaowu/rebot_b601_rs_single_arm_block_stacking`](https://huggingface.co/datasets/Wangzhaowu/rebot_b601_rs_single_arm_block_stacking)（LeRobot v3.0，VR 遥操作录制，60 条轨迹 / 35,185 帧 / 25 FPS / 20 个积木叠放颜色对）。
-* **预处理与划分**：`640×480` → `224×224`（`INTER_AREA`），49 条训练（29,107 帧，覆盖全部 20 任务）+ 11 条验证，仅训练集计算 `min/max` 归一化。
-* **训练策略**：预训练 ResNet-18（前 19 epoch 冻结，第 20 epoch 解冻），`batch_size=48`，`50 epochs`，BF16 + Fused AdamW，配置见 [`configs/rebot_b601_dual_roll_jepa.yaml`](configs/rebot_b601_dual_roll_jepa.yaml)。
-
-```bash
-# 1. 环境与数据
-uv venv .venv --python 3.10
-uv pip install --python .venv/bin/python --extra-index-url https://download.pytorch.org/whl/cu128 \
-  --index-strategy unsafe-best-match \
-  torch torchvision omegaconf h5py numpy pandas opencv-python-headless tqdm pyarrow av matplotlib imageio pyyaml
-hf download Wangzhaowu/rebot_b601_rs_single_arm_block_stacking --repo-type dataset --local-dir data/rebot_b601_rs_single_arm_block_stacking
-
-# 2. 转 224×224 HDF5 + 训练
-.venv/bin/python scripts/convert_rebot_lerobot_to_hdf5.py
-mkdir -p checkpoints/rebot_b601_dual_v1/logs
-.venv/bin/python -u train_roll_jepa.py --config configs/rebot_b601_dual_roll_jepa.yaml --save_dir checkpoints --run_name rebot_b601_dual_v1 2>&1 | tee checkpoints/rebot_b601_dual_v1/logs/train.log
-
-# 3. 离线角度 MAE 验证与绘图评估
-.venv/bin/python scripts/eval_rebot_offline.py --config checkpoints/rebot_b601_dual_v1/config_roll_jepa.yaml --checkpoint checkpoints/rebot_b601_dual_v1/checkpoint_epoch_50.pt --output_json checkpoints/rebot_b601_dual_v1/eval_offline_epoch_50.json
-.venv/bin/python scripts/report_training_progress.py --train_log checkpoints/rebot_b601_dual_v1/logs/train.log --eval_dir checkpoints/rebot_b601_dual_v1 --output_dir checkpoints/rebot_b601_dual_v1/report
-```
-
----
-
-## 5. 🔧 部署方案
-
-详见 [`rebot_rs_deploy/README.md`](rebot_rs_deploy/README.md)，按 **合成帧演练 → HDF5 回放 → 真机上电** 三步上线：
+在项目根目录使用 Python 3.10 环境，安装匹配平台的 PyTorch、torchvision，以及 NumPy、OpenCV、h5py、pandas、pyarrow、OmegaConf、tqdm、SciPy。导出视频还需带 libx264 的 FFmpeg 与 ffprobe。
 
 ```bash
-# 1. 无硬件演练
-.venv/bin/python rebot_rs_deploy/infer_rebot_rs.py --deploy_config rebot_rs_deploy/config_rebot_rs.yaml --checkpoint checkpoints/rebot_b601_dual_v1/checkpoint_epoch_50.pt --task 0 --dry_run --max_steps 50
-
-# 2. 离线 HDF5 回放校验
-.venv/bin/python rebot_rs_deploy/infer_rebot_rs.py --deploy_config rebot_rs_deploy/config_rebot_rs.yaml --checkpoint checkpoints/rebot_b601_dual_v1/checkpoint_epoch_50.pt --task 0 --dry_run --replay_hdf5 data/rebot_b601_rs_hdf5_224/rebot_b601_rs/<task_slug>/demo_val/data/episode_XXXXX.hdf5
-
-# 3. 真机 25Hz 闭环推理（支持 ID / 中英文任务名）
-.venv/bin/python rebot_rs_deploy/infer_rebot_rs.py --deploy_config rebot_rs_deploy/config_rebot_rs.yaml --checkpoint checkpoints/rebot_b601_dual_v1/checkpoint_epoch_50.pt --task "将浅蓝色方块叠放到绿色方块上"
+# 将上方链接中的原始数据放在 data/rebot_b601_rs_single_arm_block_stacking/
+.venv/bin/python scripts/convert_rebot_lerobot_to_hdf5.py --resize_mode letterbox
+.venv/bin/python scripts/generate_red_green.py
+.venv/bin/python scripts/audit_red_green.py
+.venv/bin/python scripts/export_red_green_review.py
+.venv/bin/python -m unittest discover -s tests
 ```
 
----
+首步生成的 `data/rebot_b601_rs_hdf5_224_letterbox/` 是可重建的原色中间目录，重建、复审和视频导出时需要。确认新数据完备后可移除该目录。对原始数据的完整性校验在项目根目录执行 `sha256sum -c data/rebot_b601_rs_red_green/review/ORIGINAL.sha256`，清单来自本机转换前的快照。审核完成后，本机另存了红叠绿数据的校验清单。可在新数据集根目录运行 `sha256sum -c SHA256SUMS`，核对 60 份 HDF5 与统计、任务表。上述本机清单只用于核验对应批次，重新导出后应重新审核。
 
-## 6. 📊 实验结果与权重
+## 5. 📁 实验管理
 
-在同一 **11 条纯净原色验证轨迹（6,078 帧）** 上评测（含 **Exp 03 新增视觉敏感度门禁**，彻底打破 proprio 抄近路）：
+后续使用原生 `train_roll_jepa.py` 时，明确指定 `--config configs/rebot_b601_dual_roll_jepa.yaml` 和 `--save_dir runs/train`。不传 `--resume`。原生入口保留上游默认路径，直接用默认参数不能选中本项目的配置。训练参数确定后再启动。
 
-| 实验 / Checkpoint | 6 臂 MAE (Step-0 / Exec-8) | 夹爪 MAE (Step-0 / Exec-8) | 涂黑 `wrist` (夹爪 / 臂) | Proprio `+3°` 抄近路率 | 推理权重（Git LFS） |
-| :--- | ---: | ---: | ---: | ---: | :--- |
-| Exp 01 基线 (60 条, Ep 45) | `2.42°` / `2.86°` | `5.06°` / `6.66°` | — | ~97% ❌ | [`exp01_ep45_infer.pt`](runs/train/exp01_baseline_60eps/checkpoint_epoch_45_infer.pt) |
-| Exp 02 20组换色 (980 条, Ep 4) | `1.63°` / `2.12°` | `3.95°` / `5.51°` | `3.5°` / `1.5°` ❌ | `97.0%` ❌ | [`exp02_ep4_infer.pt`](runs/train/exp02_recolor_20pairs/checkpoint_epoch_4_infer.pt) |
-| **Exp 03 抗捷径+SpatialSoftmax (Ep 3 ★)** | **`1.88°` / `2.48°`** | **`3.42°` / `5.52°`** | **`45.1°` / `8.63°` ✅** | **`40.3%` ✅** | **[`exp03_ep3_infer.pt`](runs/train/exp03_delta_spatial_aug20/checkpoint_epoch_3_infer.pt)** |
-
-* 详细报告：[`exp01`](runs/train/exp01_baseline_60eps/README.md) · [`exp02`](runs/train/exp02_recolor_20pairs/README.md) · **[`exp03`（真机推荐）](runs/train/exp03_delta_spatial_aug20/README.md)** · 换色实测视频：[`recolor_proof/`](runs/train/exp02_recolor_20pairs/recolor_proof/)
-
-![Exp 03 Visual Sensitivity Gate](runs/train/exp03_delta_spatial_aug20/visual_sensitivity_gate.png)
-![Exp 03 Validation Assessment](runs/train/exp03_delta_spatial_aug20/validation_assessment.png)
+各类结果统一写入 [runs/](runs/README.md)。训练使用 `runs/train/`，MuJoCo 使用 `runs/sim/`，实机、回放和预览使用 `runs/real/`。本次数据审核只验证示范和输入格式，不能据此判断策略的抓取或叠放成功率。
